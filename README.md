@@ -2,32 +2,35 @@
 
 Minimalist multi-view workplace EV charging, campus energy analytics, and electricity routing platform set in a 5-campus Grenoble IT-sector neighborhood (`1,650 kW` MV substation feeder, `124` EVs, `157` bays), paired with an **Apple Maps Detailed City Experience (DCE)** 3D map and real-time synchronization over Cloudflare Durable Objects.
 
-> **Classroom Simulation Notice:** All building profiles, rooftop PV generation, EV charging sessions, 2-year historical series, and financial figures in Grid-Sense are deterministic synthetic data built for academic and demonstration use—no real building, charger, or employee data is used.
+> **Classroom Simulation Notice:** All building profiles, rooftop PV generation, EV charging sessions, 2-year historical series, ESG carbon metrics, and financial figures in Grid-Sense are deterministic synthetic data built for academic and demonstration use—no real building, charger, or employee data is used.
 
 ---
 
 ## Application Views & Routes
 
-Every view shares state by room query parameter (e.g., `?room=gem-demo`) over WebSockets (`BroadcastChannel` + `localStorage` fallback when running offline).
+Every view navigates cleanly **in the same tab** and shares state by room query parameter (e.g., `?room=gem-demo`) over WebSockets (`BroadcastChannel` + `localStorage` fallback when running offline).
 
 - **`/` (and `/hq`) — Master Analytics & HQ View (`src/pages/HqPage.tsx`)**
-  - Portfolio-wide **Total Energy** (generated, saved, sold), **Financial Value** (`€` saved from load shifting + `€` generated from grid export), **Total Incidents** (live + 24-month history), and live feeder load.
-  - Interactive **2-Year (24-Month) Performance Graph** switching between **Energy (`MWh`)**, **Money (`€`)**, and **Incidents**, with **`2Y (24M)` / `1Y (12M)`** horizon controls (no 3D map clutter inside Analytics).
-  - **By-Building Energy & Value Breakdown** (generated, saved, sold, net `€` value per building) alongside a live **Energy Exchange Ledger** showing exact **Sold to / Bought from** counterparties and timestamps (`HH:MM`).
-  - One-click **Generate Report** button exporting a GDPR-anonymised `.csv` report of portfolio totals, 24-month series, per-building stats, and ledger entries.
+  - Unified **`1D` | `1W` | `1M` | `1Y` | `MAX`** timeframe selector syncing the top KPI cards (**Total Energy**, **Total Financial Value**, **Total Incidents**), the interactive Performance Graph (**Energy**, **Money**, **Incidents**), and the **By-Building Energy & Value** breakdown (`MAX` = full 2-year all-time totals, with automatic `kWh` ↔ `MWh` unit scaling and no 3D map clutter).
+  - Live **Energy Exchange Ledger** showing exact **Sold to / Bought from** counterparties and timestamps (`HH:MM`).
+  - One-click **Generate Report** button exporting a GDPR-anonymised portfolio `.csv` report.
 - **`/switchboard` — Grid Switchboard (`src/pages/LauncherPage.tsx`)**
   - Dedicated operational switchboard for the **Data Server**, **Auto Routing Agents**, and per-building **Building Power**, **AI Load Shifting**, and **Sell Surplus to Grid** toggles.
-  - Every toggle displays an inline data-driven **Agentic Suggestion** (`Grid Routing Agent`, `Solar Arbitrage Agent`, `Guardian Agent`) with 1-click **Apply** actions when intervention or revenue opportunity is detected.
+  - Every toggle displays an inline data-driven **Agentic Suggestion** (`Grid Routing Agent`, `Solar Arbitrage Agent`, `Guardian Agent`) with 1-click **Apply** actions when intervention or export revenue opportunity is detected.
   - Constantly visible right-hand **Grid Activity Timeline** streaming real-time agent proposals and operator actions.
 - **`/sites/:siteId` — Facility Manager Console (`src/pages/SitePage.tsx`)**
   - Campus IDs: `alptech-hq`, `isere-rd`, `dauphine-cloud`, `vercors-control` (matched No-AI control campus), and `chartreuse-annex`.
   - Actionable **Overconsumption & Abnormal Power Usage Alerts** plus targeted L3 Human-in-the-Loop approval banners.
-  - **Energy Saved Graph** with **`1D` / `1W` / `1M`** timeframe pills, **Monetisation** card (`€` bought vs `€` sold + peak/arbitrage savings), and **Rooftop Energy Generation System** telemetry.
-  - **Individual Floor Power Stats** (Rooftop Solar Deck, Floors 1–3, Parking P1 & P2) and an interactive **Parking Charging Terminal Grid (`P1` / `P2`)** inspecting individual bays (`T-01`…`T-N`), SOC, kW draw, and urgent overrides, paired with a persistent right-side **Agentic Action Timeline**.
+  - **Energy Saved & Generated Graph** with **`1D` | `1W` | `1M` | `1Y` | `MAX`** pills syncing KPI totals, **Monetisation** card (`€` bought vs `€` sold), and **Rooftop Energy Generation System** telemetry.
+  - **Daily Report & Next-Day Prediction**: Side-by-side **Previous Day (Actual)** vs. **Next Day (AI Prediction)** briefing comparing peak load, energy saved, solar yield, Scope 2 emissions & CO₂ avoided, net value, and forecast advisory.
+  - **Single-Building ESG Data Export (`Export ESG`)**: Downloads a CSRD / GHG Protocol Scope 2 `.csv` report strictly scoped to that facility's own data only (zero other-campus data).
+  - **`3D Building` Tab (`FacilityBuilding3D.tsx`)**: Standalone 3D model of just that building (`Full Building` | `Parking Cutaway` | `Floor P1` | `Floor P2`) with hover tooltips on every parked EV showing live **`kW` usage**, SOC, and **Charging / Stopped Charging / Completed Charging** status.
+  - **Individual Floor Power Stats** (Rooftop Solar Deck, Floors 1–3, Parking P1 & P2), interactive **Parking Charging Terminal Grid (`P1` / `P2`)**, and a persistent right-side **Agentic Action Timeline**.
 - **`/map` — 3D Grenoble Spatial Map (`src/pages/Map3DPage.tsx`)**
+  - **Same-Tab In-App Map**: Loads inside the same website with direct **Analytics** (`/`) and **Switchboard** (`/switchboard`) HUD links and same-tab **Open Building Dashboard** navigation.
   - **Apple Maps DCE Cartography**: Sculpted Chartreuse, Belledonne, and Vercors alpine massifs (`AlpineMountains.tsx`), 18 European district context buildings (`ContextBuildings.tsx`), Isère River canal & bridges, roundabout, crosswalks, animated Grenoble Tram B, and instanced botanical trees (`GrenobleUrbanDetails.tsx`).
   - **2-Floor Parked EV Podiums & Solar**: Bottom two open parking levels with 3D EVs, rooftop PV panels (`BuildingMesh.tsx`), and the **10-terrace Chartreuse Mountain Solar Farm** (`~106` instanced PV tables + hillside green collector conduits in `MountainSolarFarm.tsx`).
-  - **Road-Following Bidirectional Conduits**: Orthogonal road-aligned power paths with **glowing green neon supply blobs**, **cyan-emerald reverse grid-export blobs**, and **free 3D navigation** (`Pan / Orbit` toggle, `WASD` / Arrow flight, `+` / `−` / Compass controls).
+  - **Road-Following Bidirectional Conduits & Free 3D Navigation**: Orthogonal road-aligned power paths with **glowing green neon supply blobs**, **cyan-emerald reverse grid-export blobs**, `Pan / Orbit` toggle, `WASD` / Arrow flight, and `+` / `−` / Compass controls.
 
 ---
 
@@ -37,7 +40,7 @@ Every view shares state by room query parameter (e.g., `?room=gem-demo`) over We
   - **Grid Routing Agent**: Shifts flexible EV charging across campuses to keep individual sites and the `1,650 kW` MV feeder under cap.
   - **Solar Arbitrage Agent**: Moves flexible charging load into midday solar windows and recommends surplus grid export.
   - **Guardian Agent (L3 HITL)**: Flags overconsumption, unexpected building spikes, or infeasible reroutes for manager approval.
-- **GDPR Tenant Isolation**: Per-vehicle charging allocations (`allocKw`), session logs, and `EV-XX` identifiers stay strictly inside `/sites/:siteId`. HQ views (`/`, `/hq`, `/switchboard`, `/map`), CSV reports, and `/api/hq/*` endpoints expose anonymized building aggregates only.
+- **GDPR & Single-Tenant ESG Isolation**: Per-vehicle charging allocations (`allocKw`), session logs, and `EV-XX` identifiers stay strictly inside `/sites/:siteId`, and each facility's ESG CSV export contains strictly its own building data. HQ views (`/`, `/hq`, `/switchboard`, `/map`), HQ CSV reports, and `/api/hq/*` endpoints expose anonymized building aggregates only.
 
 ---
 
@@ -51,13 +54,13 @@ Every view shares state by room query parameter (e.g., `?room=gem-demo`) over We
 ├── index.html                  # App entry + typography (Plus Jakarta Sans, IBM Plex Mono)
 ├── wrangler.jsonc              # Cloudflare Worker + ASSETS + SQLite Durable Object config
 ├── standalone.html             # Zero-server single-file offline presentation backup
-├── scripts/verify-engine.ts    # 20 deterministic engine, analytics, sell-to-grid & GDPR checks
+├── scripts/verify-engine.ts    # 21 deterministic engine, analytics, ESG & GDPR checks
 ├── worker/                     # Cloudflare Worker router & NeighborhoodRoom Durable Object
 └── src/
     ├── engine/                 # Simulation, profiles, optimizer, state machine & analytics.ts
     ├── sync/                   # WebSocket + BroadcastChannel room synchronization hooks
-    ├── scene3d/                # GrenobleNeighborhood, BuildingMesh, MountainSolarFarm, AlpineMountains,
-    │                           # SubstationConduits, GrenobleUrbanDetails, ContextBuildings, textures
+    ├── scene3d/                # GrenobleNeighborhood, BuildingMesh, FacilityBuilding3D, MountainSolarFarm,
+    │                           # AlpineMountains, SubstationConduits, GrenobleUrbanDetails, ContextBuildings, textures
     ├── components/             # AppShell, ForecastChart, Pilot30DayChart, DemoGuideDrawer
     └── pages/                  # HqPage (/ & /hq), LauncherPage (/switchboard), SitePage (/sites/:id), Map3DPage (/map)
 ```
@@ -74,7 +77,7 @@ npm run dev
 Verification commands:
 
 ```bash
-# Run all 20 deterministic engine, analytics, sell-to-grid & GDPR checks
+# Run all 21 deterministic engine, analytics, ESG isolation & GDPR checks
 npm run test:engine
 
 # Type-check and build both Cloudflare Worker SSR + client bundles

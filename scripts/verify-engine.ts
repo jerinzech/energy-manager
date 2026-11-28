@@ -5,6 +5,7 @@ import {
   SITE_BY_ID,
   applyAction,
   buildAnalyticsReportCsv,
+  buildFacilityEsgCsv,
   buildFacilityTelemetry,
   buildHqSnapshot,
   buildPortfolioAnalytics,
@@ -560,6 +561,27 @@ check('portfolio analytics, switchboard suggestions & facility telemetry stay GD
   assertEqual(facility.savingsHistory['1Y'].length, 12);
   assertEqual(facility.savingsHistory.MAX.length, 24);
   assertOk(facility.periodTotals.MAX.saved > 0, 'expected positive MAX facility savings');
+});
+
+check('facility ESG export is strictly single-building and includes previous/next day report', () => {
+  const state = createInitialRoomState('verify-esg');
+  for (const site of SITES) {
+    const snap = buildSiteSnapshot(state, site.id);
+    const tel = buildFacilityTelemetry(snap);
+    assertOk(tel.dailyBriefing.previousDay.peakKw > 0, `missing previousDay peak for ${site.id}`);
+    assertOk(tel.dailyBriefing.nextDay.peakKw > 0, `missing nextDay peak for ${site.id}`);
+    assertOk(tel.dailyBriefing.advisoryNote.length > 10, `missing advisoryNote for ${site.id}`);
+  }
+
+  const alpSnap = buildSiteSnapshot(state, 'alptech-hq');
+  const esgCsv = buildFacilityEsgCsv(alpSnap);
+  assertOk(esgCsv.includes('AlpTech Innovation HQ'), 'ESG CSV missing own building name');
+  assertOk(esgCsv.includes('PREVIOUS DAY ACTUAL VS NEXT-DAY PREDICTION'), 'ESG CSV missing daily report');
+  assertOk(esgCsv.includes('Scope 2') && esgCsv.includes('CO2'), 'ESG CSV missing Scope 2 / CO2 metrics');
+  for (const other of SITES.filter((s) => s.id !== 'alptech-hq')) {
+    assertOk(!esgCsv.includes(other.id), `ESG CSV leaked other site ID: ${other.id}`);
+    assertOk(!esgCsv.includes(other.name), `ESG CSV leaked other site name: ${other.name}`);
+  }
 });
 
 console.log(`\n${checks - failures.length}/${checks} checks passed.`);

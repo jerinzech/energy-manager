@@ -4,7 +4,11 @@ import {
   AlertTriangle,
   BatteryCharging,
   Box,
+  CalendarClock,
+  Check,
   CheckCircle2,
+  Download,
+  Lock,
   Power,
   RotateCcw,
   ShieldAlert,
@@ -25,6 +29,7 @@ import {
 } from 'recharts';
 import {
   SITE_BY_ID,
+  buildFacilityEsgCsv,
   buildFacilityTelemetry,
   type CarChargeState,
   type FacilityAlert,
@@ -181,10 +186,26 @@ export default function SitePage() {
   const [floorFilter, setFloorFilter] = useState<FloorFilter>('ALL');
   const [selectedTerminalId, setSelectedTerminalId] = useState<string>('T-01');
   const [maxSiteKw, setMaxSiteKw] = useState<number>(state.maxSiteKw);
+  const [esgExported, setEsgExported] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
   const [demoStep, setDemoStep] = useState<number | null>(null);
 
   const activeTotal = telemetry.periodTotals[range];
+
+  const handleExportEsg = () => {
+    const csv = buildFacilityEsgCsv(data);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `grid-sense-esg-${site.id}-${room}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setEsgExported(true);
+    window.setTimeout(() => setEsgExported(false), 2000);
+  };
 
   const targetPeak = Math.min(site.capKw, state.maxSiteKw || site.capKw);
   const sliderMin = Math.round(site.capKw * 0.6);
@@ -326,6 +347,19 @@ export default function SitePage() {
           >
             <Zap className="h-3.5 w-3.5 text-[#0d9488]" />
             {state.sellToGrid ? `Selling +${Math.round(sim.current.exportKw)} kW` : 'Sell to Grid'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleExportEsg}
+            title="Export ESG CSV containing only this building's data"
+          >
+            {esgExported ? (
+              <Check className="h-3.5 w-3.5 text-[#10b981]" />
+            ) : (
+              <Download className="h-3.5 w-3.5 text-[#6b7280]" />
+            )}
+            {esgExported ? 'ESG Exported' : 'Export ESG'}
           </button>
           <button
             type="button"
@@ -749,6 +783,165 @@ export default function SitePage() {
                         />
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                {/* Previous Day Actual Report vs. Next-Day AI Prediction */}
+                <div className="card space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="section-title">
+                        <CalendarClock className="h-4 w-4 text-[#4f46e5]" />
+                        Daily Report &amp; Next-Day Prediction
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#6b7280]">
+                        Previous day actuals vs. tomorrow&apos;s AI forecast for {site.name}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-[#4b5563]">
+                        <Lock className="h-3 w-3 text-[#6b7280]" />
+                        Own building ESG scope
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary !min-h-0 !rounded-lg !px-2.5 !py-1 text-xs"
+                        onClick={handleExportEsg}
+                      >
+                        {esgExported ? (
+                          <Check className="h-3.5 w-3.5 text-[#10b981]" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5 text-[#6b7280]" />
+                        )}
+                        {esgExported ? 'Exported' : 'Export ESG CSV'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {/* Previous Day (Actual) */}
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#111827]">
+                          {telemetry.dailyBriefing.previousDay.label}
+                        </span>
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#6b7280] shadow-sm">
+                          {telemetry.dailyBriefing.previousDay.weatherTag}
+                        </span>
+                      </div>
+                      <dl className="mt-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">Peak Demand</dt>
+                          <dd
+                            className={`tnum font-semibold ${
+                              telemetry.dailyBriefing.previousDay.capCompliant
+                                ? 'text-[#111827]'
+                                : 'text-[#ef4444]'
+                            }`}
+                          >
+                            {telemetry.dailyBriefing.previousDay.peakKw} /{' '}
+                            {telemetry.dailyBriefing.previousDay.capKw} kW
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">Energy Saved · Solar Gen</dt>
+                          <dd className="tnum font-medium text-[#111827]">
+                            <span className="text-[#059669]">
+                              {telemetry.dailyBriefing.previousDay.energySavedKwh} kWh
+                            </span>{' '}
+                            · {telemetry.dailyBriefing.previousDay.solarGeneratedKwh} kWh
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">CO₂ Avoided · Scope 2</dt>
+                          <dd className="tnum font-medium text-[#111827]">
+                            <span className="text-[#059669]">
+                              {telemetry.dailyBriefing.previousDay.co2AvoidedKg} kg
+                            </span>{' '}
+                            · {telemetry.dailyBriefing.previousDay.scope2EmissionsKg} kg CO₂e
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">Net Value · Incidents</dt>
+                          <dd className="tnum font-medium text-[#111827]">
+                            +€{telemetry.dailyBriefing.previousDay.netSavingsEur} ·{' '}
+                            {telemetry.dailyBriefing.previousDay.incidents} incident
+                            {telemetry.dailyBriefing.previousDay.incidents === 1 ? '' : 's'}
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+
+                    {/* Next Day (AI Prediction) */}
+                    <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#111827]">
+                          {telemetry.dailyBriefing.nextDay.label}
+                        </span>
+                        <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#4f46e5] shadow-sm">
+                          {telemetry.dailyBriefing.predictionConfidencePct}% conf. ·{' '}
+                          {telemetry.dailyBriefing.nextDay.weatherTag}
+                        </span>
+                      </div>
+                      <dl className="mt-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">Predicted Peak</dt>
+                          <dd className="tnum flex items-center gap-1.5 font-semibold">
+                            <span
+                              className={
+                                telemetry.dailyBriefing.nextDay.capCompliant
+                                  ? 'text-[#111827]'
+                                  : 'text-[#ef4444]'
+                              }
+                            >
+                              {telemetry.dailyBriefing.nextDay.peakKw} /{' '}
+                              {telemetry.dailyBriefing.nextDay.capKw} kW
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                                telemetry.dailyBriefing.deltaPeakKw <= 0
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {telemetry.dailyBriefing.deltaPeakKw <= 0 ? '' : '+'}
+                              {telemetry.dailyBriefing.deltaPeakKw} kW
+                            </span>
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">Expected Saved · Solar</dt>
+                          <dd className="tnum font-medium text-[#111827]">
+                            <span className="text-[#059669]">
+                              {telemetry.dailyBriefing.nextDay.energySavedKwh} kWh
+                            </span>{' '}
+                            · {telemetry.dailyBriefing.nextDay.solarGeneratedKwh} kWh
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">Expected CO₂ Avoided</dt>
+                          <dd className="tnum font-medium text-[#111827]">
+                            <span className="text-[#059669]">
+                              {telemetry.dailyBriefing.nextDay.co2AvoidedKg} kg
+                            </span>{' '}
+                            ({telemetry.dailyBriefing.deltaCo2Kg >= 0 ? '+' : ''}
+                            {telemetry.dailyBriefing.deltaCo2Kg} kg)
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <dt className="text-[#6b7280]">Projected Value · Readiness</dt>
+                          <dd className="tnum font-medium text-[#111827]">
+                            +€{telemetry.dailyBriefing.nextDay.netSavingsEur} ·{' '}
+                            {telemetry.dailyBriefing.nextDay.evReadinessPct}% EVs ready
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2 rounded-xl bg-[#f8fafc] px-3.5 py-2.5 text-xs text-[#4b5563]">
+                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4f46e5]" />
+                    <span>{telemetry.dailyBriefing.advisoryNote}</span>
                   </div>
                 </div>
               </div>

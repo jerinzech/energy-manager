@@ -189,9 +189,38 @@ export interface ParkingTerminal {
   explanation: string | null;
 }
 
+export interface FacilityDaySnapshot {
+  label: string;
+  weatherTag: string;
+  peakKw: number;
+  capKw: number;
+  capCompliant: boolean;
+  energySavedKwh: number;
+  solarGeneratedKwh: number;
+  gridBoughtKwh: number;
+  gridSoldKwh: number;
+  co2AvoidedKg: number;
+  scope2EmissionsKg: number;
+  renewableSharePct: number;
+  netSavingsEur: number;
+  incidents: number;
+  evReadinessPct: number;
+}
+
+export interface DailyEsgBriefing {
+  previousDay: FacilityDaySnapshot;
+  nextDay: FacilityDaySnapshot;
+  predictionConfidencePct: number;
+  deltaPeakKw: number;
+  deltaSavedKwh: number;
+  deltaCo2Kg: number;
+  advisoryNote: string;
+}
+
 export interface FacilityTelemetry {
   savedKwhToday: number;
   alerts: FacilityAlert[];
+  dailyBriefing: DailyEsgBriefing;
   savingsHistory: Record<TimeframeRange, SavingsPoint[]>;
   periodTotals: Record<TimeframeRange, FacilityPeriodTotal>;
   monetisation: {
@@ -1237,9 +1266,139 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
     };
   });
 
+  // 7. Previous-Day Actual Report & Next-Day AI Prediction (Single-Building ESG Briefing)
+  const SCOPE2_FACTOR_KG_PER_KWH = 0.056; // France RTE low-carbon electricity mix
+  const MARGINAL_OFFSET_KG_PER_KWH = 0.21; // Marginal peak-shaving & PV offset
+
+  const prevPilotDay = snap.pilot30Day[Math.max(0, snap.pilot30Day.length - 2)];
+  const prevSunFactor =
+    prevPilotDay?.type === 'Cloudy'
+      ? 0.56
+      : prevPilotDay?.type === 'Cold'
+        ? 0.82
+        : 0.94 + ((site.seed % 7) - 3) * 0.02;
+  const prevLoadFactor =
+    prevPilotDay?.type === 'Unexpected'
+      ? 1.07
+      : 0.96 + ((site.seed % 5) - 2) * 0.025;
+
+  const prevPeakKw = Math.round(
+    (state.aiEnabled && state.optimized ? sim.optimizedPeakKw : sim.baselinePeakKw) *
+      prevLoadFactor,
+  );
+  const prevSolarKwh = Math.round(site.solarKwh * prevSunFactor);
+  const prevSavedKwh = Math.max(
+    10,
+    Math.round(savedKwhToday * (state.aiEnabled ? 0.92 + (site.seed % 4) * 0.03 : 0.45)),
+  );
+  const prevBoughtKwh = Math.max(120, Math.round(boughtKwh * prevLoadFactor));
+  const prevSoldKwh = Math.round(
+    (state.sellToGrid ? Math.max(24, soldKwh) : prevSolarKwh * 0.18) * prevSunFactor,
+  );
+  const prevScope2Kg = round1(prevBoughtKwh * SCOPE2_FACTOR_KG_PER_KWH);
+  const prevCo2AvoidedKg = round1((prevSolarKwh + prevSavedKwh) * MARGINAL_OFFSET_KG_PER_KWH);
+  const prevRenewablePct = Math.min(
+    100,
+    Math.round((prevSolarKwh / Math.max(1, prevBoughtKwh + prevSolarKwh)) * 100),
+  );
+  const prevNetEur = Math.round(
+    (peakDemandSavedEur + arbitrageSavedEur + soldRevenueEur) * 0.93,
+  );
+
+  const previousDay: FacilityDaySnapshot = {
+    label: 'Previous Day (Actual)',
+    weatherTag: prevPilotDay?.type ?? 'Partly Sunny',
+    peakKw: prevPeakKw,
+    capKw: site.capKw,
+    capCompliant: prevPeakKw <= site.capKw,
+    energySavedKwh: prevSavedKwh,
+    solarGeneratedKwh: prevSolarKwh,
+    gridBoughtKwh: prevBoughtKwh,
+    gridSoldKwh: prevSoldKwh,
+    co2AvoidedKg: prevCo2AvoidedKg,
+    scope2EmissionsKg: prevScope2Kg,
+    renewableSharePct: prevRenewablePct,
+    netSavingsEur: prevNetEur,
+    incidents: prevPeakKw > site.capKw ? 1 : 0,
+    evReadinessPct: state.aiEnabled ? 100 : Math.min(96, sim.readyPct),
+  };
+
+  const scenarioLabel =
+    snap.scenarios.find((s) => s.key === scenario)?.short ?? 'Sunny';
+  const nextSolarFactor =
+    scenario === 'cloudy' ? 0.45 : scenario === 'cold' ? 0.84 : 1.04;
+  const nextPeakKw = Math.round(
+    state.aiEnabled
+      ? Math.min(site.capKw, sim.optimizedPeakKw * (scenario === 'unexpected' ? 1.02 : 0.98))
+      : sim.baselinePeakKw * (scenario === 'unexpected' ? 1.05 : 1.01),
+  );
+  const nextSolarKwh = Math.round(site.solarKwh * nextSolarFactor);
+  const nextSavedKwh = Math.max(
+    12,
+    Math.round(savedKwhToday * (state.aiEnabled ? 1.05 : 0.48)),
+  );
+  const nextBoughtKwh = Math.max(
+    100,
+    Math.round(boughtKwh * (state.aiEnabled ? 0.96 : 1.03)),
+  );
+  const nextSoldKwh = Math.round(
+    (state.sellToGrid ? Math.max(30, soldKwh * 1.06) : nextSolarKwh * 0.22),
+  );
+  const nextScope2Kg = round1(nextBoughtKwh * SCOPE2_FACTOR_KG_PER_KWH);
+  const nextCo2AvoidedKg = round1((nextSolarKwh + nextSavedKwh) * MARGINAL_OFFSET_KG_PER_KWH);
+  const nextRenewablePct = Math.min(
+    100,
+    Math.round((nextSolarKwh / Math.max(1, nextBoughtKwh + nextSolarKwh)) * 100),
+  );
+  const nextNetEur = Math.round(
+    (peakDemandSavedEur + arbitrageSavedEur + (state.sellToGrid ? soldRevenueEur : nextSoldKwh * 0.16)) *
+      1.04,
+  );
+
+  const nextDay: FacilityDaySnapshot = {
+    label: 'Next Day (Predicted)',
+    weatherTag: `${scenarioLabel} Forecast`,
+    peakKw: nextPeakKw,
+    capKw: site.capKw,
+    capCompliant: nextPeakKw <= site.capKw,
+    energySavedKwh: nextSavedKwh,
+    solarGeneratedKwh: nextSolarKwh,
+    gridBoughtKwh: nextBoughtKwh,
+    gridSoldKwh: nextSoldKwh,
+    co2AvoidedKg: nextCo2AvoidedKg,
+    scope2EmissionsKg: nextScope2Kg,
+    renewableSharePct: nextRenewablePct,
+    netSavingsEur: nextNetEur,
+    incidents: nextPeakKw > site.capKw ? 1 : 0,
+    evReadinessPct: state.aiEnabled ? sim.optimizedReadyPct : sim.baselineReadyPct,
+  };
+
+  const predictionConfidencePct =
+    scenario === 'unexpected' ? 86 : scenario === 'cloudy' ? 91 : 95;
+  const deltaPeakKw = nextDay.peakKw - previousDay.peakKw;
+  const deltaSavedKwh = nextDay.energySavedKwh - previousDay.energySavedKwh;
+  const deltaCo2Kg = round1(nextDay.co2AvoidedKg - previousDay.co2AvoidedKg);
+
+  const advisoryNote = !nextDay.capCompliant
+    ? `Predicted peak (${nextDay.peakKw} kW) exceeds the ${site.capKw} kW cap by +${nextDay.peakKw - site.capKw} kW — enable AI load shifting before 08:00.`
+    : !state.sellToGrid && nextDay.solarGeneratedKwh >= 120
+      ? `Tomorrow's peak stays ${site.capKw - nextDay.peakKw} kW below cap (${predictionConfidencePct}% confidence) — enable Sell to Grid to monetize midday PV surplus.`
+      : `Tomorrow's peak stays ${site.capKw - nextDay.peakKw} kW under cap (${predictionConfidencePct}% confidence) with ${nextDay.co2AvoidedKg} kg CO2 avoided.`;
+
+  const dailyBriefing: DailyEsgBriefing = {
+    previousDay,
+    nextDay,
+    predictionConfidencePct,
+    deltaPeakKw,
+    deltaSavedKwh,
+    deltaCo2Kg,
+    advisoryNote,
+  };
+
   return {
     savedKwhToday,
     alerts,
+    dailyBriefing,
     savingsHistory: {
       '1D': dayBuckets,
       '1W': weekSeries,
@@ -1273,4 +1432,90 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
     floors,
     terminals,
   };
+}
+
+/**
+ * Generates a CSRD / GHG Protocol Scope 2–ready ESG CSV export strictly scoped
+ * to a single building (`SiteSnapshot`). Zero data from any other building is
+ * ever accessed or included.
+ */
+export function buildFacilityEsgCsv(snap: SiteSnapshot): string {
+  const telemetry = buildFacilityTelemetry(snap);
+  const { site, sim, state, scenario, clock, room } = snap;
+  const { previousDay, nextDay, predictionConfidencePct } = telemetry.dailyBriefing;
+  const maxTot = telemetry.periodTotals.MAX;
+
+  const SCOPE2_FACTOR = 0.056;
+  const MARGINAL_OFFSET = 0.21;
+  const scope2TodayKg = round1(telemetry.monetisation.boughtKwh * SCOPE2_FACTOR);
+  const scope2MaxKg = round1(maxTot.boughtKwh * SCOPE2_FACTOR);
+  const co2AvoidedTodayKg = round1(
+    (sim.solarKwh + telemetry.savedKwhToday) * MARGINAL_OFFSET,
+  );
+  const co2AvoidedMaxKg = round1(
+    (maxTot.generated + maxTot.saved) * 1000 * MARGINAL_OFFSET,
+  );
+  const evDeliveredTodayKwh = round1(
+    sim.vehicles.reduce((sum, v) => sum + v.deliveredKwh, 0),
+  );
+  const renewableShareTodayPct = Math.min(
+    100,
+    Math.round(
+      (sim.solarKwh / Math.max(1, telemetry.monetisation.boughtKwh + sim.solarKwh)) * 100,
+    ),
+  );
+
+  const lines: string[] = [];
+  lines.push('Grid-Sense Single-Facility ESG & Carbon Disclosure Report (CSRD / GHG Scope 2)');
+  lines.push(`Facility Name,"${site.name}"`);
+  lines.push(`Facility ID,${site.id}`);
+  lines.push(`Role,"${site.role}"`);
+  lines.push('Tenant Scope,Single-Facility Own Data Only (No Other Campus Data Included)');
+  lines.push(`Room,${room},Scenario,${scenario},Clock,${clock.time}`);
+  lines.push(`Grid Emission Factor (Scope 2 Location-Based),${SCOPE2_FACTOR} kg CO2e/kWh (France RTE)`);
+  lines.push(`Marginal Peak & Solar Offset Factor,${MARGINAL_OFFSET} kg CO2e/kWh`);
+  lines.push('');
+
+  lines.push('ESG KPI SUMMARY (OWN BUILDING ONLY)');
+  lines.push('Metric,Today (1D),All-Time 2-Year (MAX)');
+  lines.push(`Grid Electricity Purchased (Scope 2 Activity),${telemetry.monetisation.boughtKwh} kWh,${maxTot.boughtKwh} kWh`);
+  lines.push(`Scope 2 Location-Based Emissions,${scope2TodayKg} kg CO2e,${scope2MaxKg} kg CO2e`);
+  lines.push(`Rooftop Renewable Solar Generated,${sim.solarKwh} kWh,${maxTot.generated} MWh`);
+  lines.push(`Solar Self-Consumed Onsite,${telemetry.generation.selfConsumedKwh} kWh (${telemetry.generation.selfConsumptionPct}%),${round1(maxTot.generated * (telemetry.generation.selfConsumptionPct / 100))} MWh`);
+  lines.push(`Renewable Electricity Exported to Grid,${telemetry.monetisation.soldKwh} kWh,${maxTot.sold} MWh`);
+  lines.push(`Renewable Share of Building Consumption,${renewableShareTodayPct}%,${renewableShareTodayPct}%`);
+  lines.push(`Avoided Peak & Solar Emissions (CO2 Saved),${co2AvoidedTodayKg} kg CO2e,${co2AvoidedMaxKg} kg CO2e`);
+  lines.push(`EV Fleet Charging Energy Delivered,${evDeliveredTodayKwh} kWh (${site.evsConnected} sessions · ${sim.readyPct}% ready),${Math.round(evDeliveredTodayKwh * 685)} kWh`);
+  lines.push(`Grid Electricity Cost,EUR ${telemetry.monetisation.boughtCostEur},EUR ${maxTot.boughtCostEur}`);
+  lines.push(`Grid Export Revenue,EUR ${telemetry.monetisation.soldRevenueEur},EUR ${maxTot.soldRevenueEur}`);
+  lines.push(`Peak & Arbitrage Savings,EUR ${round1(telemetry.monetisation.peakDemandSavedEur + telemetry.monetisation.arbitrageSavedEur)},EUR ${maxTot.peakAndArbitrageEur}`);
+  lines.push('');
+
+  lines.push('PREVIOUS DAY ACTUAL VS NEXT-DAY PREDICTION');
+  lines.push('Period,Weather,Peak (kW),Cap (kW),Saved (kWh),Solar Gen (kWh),Grid Bought (kWh),Grid Sold (kWh),Scope 2 (kg CO2e),CO2 Avoided (kg),Renewable Share (%),Net Value (EUR),Incidents');
+  lines.push(
+    `"${previousDay.label}","${previousDay.weatherTag}",${previousDay.peakKw},${previousDay.capKw},${previousDay.energySavedKwh},${previousDay.solarGeneratedKwh},${previousDay.gridBoughtKwh},${previousDay.gridSoldKwh},${previousDay.scope2EmissionsKg},${previousDay.co2AvoidedKg},${previousDay.renewableSharePct},${previousDay.netSavingsEur},${previousDay.incidents}`,
+  );
+  lines.push(
+    `"${nextDay.label} (${predictionConfidencePct}% conf.)","${nextDay.weatherTag}",${nextDay.peakKw},${nextDay.capKw},${nextDay.energySavedKwh},${nextDay.solarGeneratedKwh},${nextDay.gridBoughtKwh},${nextDay.gridSoldKwh},${nextDay.scope2EmissionsKg},${nextDay.co2AvoidedKg},${nextDay.renewableSharePct},${nextDay.netSavingsEur},${nextDay.incidents}`,
+  );
+  lines.push('');
+
+  lines.push('INDIVIDUAL FLOOR POWER ATTRIBUTION (LIVE SNAPSHOT)');
+  lines.push('Floor,Detail,Power (kW),Share (%),Limit (kW),Status');
+  for (const f of telemetry.floors) {
+    lines.push(`"${f.label}","${f.detail}",${f.kw},${f.sharePct},${f.limitKw},${f.status}`);
+  }
+  lines.push('');
+
+  lines.push('HOURLY ENERGY & SCOPE 2 EMISSIONS LOG (ANONYMISED AGGREGATE)');
+  lines.push('Hour,Saved (kWh),Solar Generated (kWh),Exported (kWh),Est. Scope 2 (kg CO2e),AI Mode');
+  for (const pt of telemetry.savingsHistory['1D']) {
+    const estHrScope2 = round1(Math.max(0, (telemetry.monetisation.boughtKwh / 14) - pt.generatedKwh * 0.25) * SCOPE2_FACTOR);
+    lines.push(
+      `${pt.label},${pt.savedKwh},${pt.generatedKwh},${pt.soldKwh},${estHrScope2},${state.aiEnabled && state.optimized ? 'Optimized' : 'Baseline'}`,
+    );
+  }
+
+  return lines.join('\n');
 }
