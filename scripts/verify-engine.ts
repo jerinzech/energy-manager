@@ -526,9 +526,18 @@ check('portfolio analytics, switchboard suggestions & facility telemetry stay GD
   const hq = buildHqSnapshot(state);
   const portfolio = buildPortfolioAnalytics(hq);
   assertEqual(portfolio.monthly24.length, 24);
-  assertEqual(portfolio.byBuilding.length, 5);
+  assertEqual(portfolio.history['1D'].length, 14);
+  assertEqual(portfolio.history['1W'].length, 7);
+  assertEqual(portfolio.history['1M'].length, 30);
+  assertEqual(portfolio.history['1Y'].length, 12);
+  assertEqual(portfolio.history.MAX.length, 24);
+  assertOk(portfolio.summaryByRange.MAX.totalValueEur > portfolio.summaryByRange['1Y'].totalValueEur, 'MAX total value should exceed 1Y');
+  assertEqual(portfolio.byBuildingByRange.MAX.length, 5);
   assertOk(portfolio.totals.twoYearGeneratedMwh > 0, 'expected positive 2Y generated MWh');
   assertOk(portfolio.exchangeLedger.length >= 8, 'expected exchange ledger entries');
+
+  const portfolioJson = JSON.stringify(portfolio);
+  assertOk(!portfolioJson.includes('EV-01') && !portfolioJson.includes('allocKw'), 'portfolio leaked vehicle details');
 
   const csv = buildAnalyticsReportCsv(hq);
   assertOk(csv.includes('24-MONTH HISTORICAL SERIES'), 'CSV missing 24M section');
@@ -540,10 +549,17 @@ check('portfolio analytics, switchboard suggestions & facility telemetry stay GD
   const siteSnap = buildSiteSnapshot(state, 'alptech-hq');
   const facility = buildFacilityTelemetry(siteSnap);
   assertEqual(facility.terminals.length, siteSnap.site.totalBays);
+  assertOk(
+    facility.terminals.every((t) => ['charging', 'stopped', 'completed', 'idle'].includes(t.chargeState)),
+    'invalid terminal chargeState',
+  );
   assertEqual(facility.floors.length, 5);
   assertEqual(facility.savingsHistory['1D'].length, 14);
   assertEqual(facility.savingsHistory['1W'].length, 7);
   assertEqual(facility.savingsHistory['1M'].length, 30);
+  assertEqual(facility.savingsHistory['1Y'].length, 12);
+  assertEqual(facility.savingsHistory.MAX.length, 24);
+  assertOk(facility.periodTotals.MAX.saved > 0, 'expected positive MAX facility savings');
 });
 
 console.log(`\n${checks - failures.length}/${checks} checks passed.`);

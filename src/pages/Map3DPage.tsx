@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
+  BarChart3,
   CheckCircle2,
   Compass,
   Cpu,
   Crosshair,
-  ExternalLink,
   Hand,
   LayoutGrid,
   Minus,
@@ -47,6 +47,7 @@ function fmt(n: number | undefined): string {
 
 export default function Map3DPage() {
   const room = useRoomName();
+  const navigate = useNavigate();
   const [params] = useSearchParams();
   const { data, mode, dispatch } = useHqSync(room);
 
@@ -127,6 +128,7 @@ export default function Map3DPage() {
           data={data}
           selectedSiteId={selectedSiteId}
           onSelectSite={selectSite}
+          onOpenSite={(id) => navigate(`/sites/${id}?room=${encodeURIComponent(room)}`)}
           cameraPreset={cameraPreset}
           cameraNonce={cameraNonce}
           navMode={navMode}
@@ -283,6 +285,13 @@ export default function Map3DPage() {
               )}
               Buildings
             </button>
+            <Link
+              to={`/?room=${encodeURIComponent(room)}`}
+              className="btn btn-secondary !min-h-0 whitespace-nowrap !rounded-xl !px-3 !py-1.5 text-xs no-underline hover:no-underline"
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-[#6b7280]" />
+              Analytics
+            </Link>
             <Link
               to={`/switchboard?room=${encodeURIComponent(room)}`}
               className="btn btn-secondary !min-h-0 whitespace-nowrap !rounded-xl !px-3 !py-1.5 text-xs no-underline hover:no-underline"
@@ -607,15 +616,12 @@ export default function Map3DPage() {
             </button>
           </div>
 
-          <a
-            href={`/sites/${selectedSite.id}?room=${encodeURIComponent(room)}`}
-            target="_blank"
-            rel="noopener noreferrer"
+          <Link
+            to={`/sites/${selectedSite.id}?room=${encodeURIComponent(room)}`}
             className="btn btn-accent mt-4 w-full no-underline hover:no-underline"
           >
             Open Building Dashboard
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
+          </Link>
         </aside>
       ) : null}
 

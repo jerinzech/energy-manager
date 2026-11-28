@@ -1,0 +1,708 @@
+import { Component, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import * as THREE from 'three';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { Environment, Html, Lightformer, OrbitControls } from '@react-three/drei';
+import type { CarChargeState, ParkingTerminal, SiteConfig } from '../engine';
+import {
+  getConcretePlazaTexture,
+  getCurtainWallTexture,
+  getRoofMembraneTexture,
+  getSolarPanelTexture,
+} from './textures';
+import type { CurtainWallStyle } from './textures';
+
+export type FacilityViewMode = 'full' | 'cutaway' | 'p1' | 'p2';
+
+export interface FacilityBuilding3DProps {
+  site: SiteConfig;
+  terminals: ParkingTerminal[];
+  solarKw: number;
+  online: boolean;
+  selectedTerminalId?: string | null;
+  onSelectTerminal?: (terminalId: string) => void;
+}
+
+class Local3DBoundary extends Component<
+  { children: ReactNode; fallback: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
+const CAR_PAINTS = ['#f8fafc', '#cbd5e1', '#475569', '#1e3a5f', '#0f766e', '#64748b'];
+
+const PODIUM_H = 4.6;
+const DECK_1_Y = 0.12;
+const DECK_2_Y = 2.35;
+
+function curtainStyle(id: SiteConfig['id']): CurtainWallStyle {
+  if (id === 'isere-rd' || id === 'vercors-control') return 'limestone';
+  if (id === 'dauphine-cloud') return 'dark';
+  return 'glass';
+}
+
+function chargeVisual(state: CarChargeState): {
+  hex: string;
+  glow: string;
+  label: string;
+  pillBg: string;
+  pillText: string;
+} {
+  if (state === 'charging') {
+    return {
+      hex: '#10b981',
+      glow: '#00ff88',
+      label: 'Charging',
+      pillBg: '#ecfdf5',
+      pillText: '#047857',
+    };
+  }
+  if (state === 'completed') {
+    return {
+      hex: '#0ea5e9',
+      glow: '#38bdf8',
+      label: 'Completed Charging',
+      pillBg: '#f0f9ff',
+      pillText: '#0369a1',
+    };
+  }
+  if (state === 'stopped') {
+    return {
+      hex: '#f59e0b',
+      glow: '#fbbf24',
+      label: 'Stopped Charging',
+      pillBg: '#fffbeb',
+      pillText: '#b45309',
+    };
+  }
+  return {
+    hex: '#94a3b8',
+    glow: '#cbd5e1',
+    label: 'Idle Bay',
+    pillBg: '#f1f5f9',
+    pillText: '#475569',
+  };
+}
+
+interface PlacedBay {
+  terminal: ParkingTerminal;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  paint: string;
+  bayIndexSeed: number;
+}
+
+/** Interactive 3D parked EV with live hover tooltip showing power usage & charge state. */
+function InteractiveParkedEv({
+  bay,
+  hovered,
+  selected,
+  onHover,
+  onSelect,
+}: {
+  bay: PlacedBay;
+  hovered: boolean;
+  selected: boolean;
+  onHover: (id: string | null) => void;
+  onSelect: (id: string) => void;
+}) {
+  const { terminal, x, y, z, rotY, paint } = bay;
+  const vis = chargeVisual(terminal.chargeState);
+  const pulseRef = useRef<THREE.Mesh>(null);
+
+  useFrame((state) => {
+    const m = pulseRef.current;
+    if (!m) return;
+    if (terminal.chargeState === 'charging') {
+      const s = 1 + 0.08 * Math.sin(state.clock.elapsedTime * 4.5 + bay.bayIndexSeed);
+      m.scale.set(s, 1, s);
+    } else {
+      m.scale.set(1, 1, 1);
+    }
+  });
+
+  const isOccupied = terminal.vehicleId !== null && terminal.chargeState !== 'idle';
+  const powerPct = Math.min(100, Math.round((terminal.currentKw / Math.max(1, terminal.maxKw)) * 100));
+
+  return (
+    <group position={[x, y, z]} rotation={[0, rotY, 0]}>
+      {/* Painted parking stall outline & status glow pad */}
+      <mesh
+        ref={pulseRef}
+        position={[0, 0.015, 0]}
+        rotation-x={-Math.PI / 2}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          onHover(terminal.terminalId);
+        }}
+        onPointerOut={(e) => {
+          e.stopPropagation();
+          onHover(null);
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect(terminal.terminalId);
+        }}
+      >
+        <planeGeometry args={[1.45, 2.5]} />
+        <meshBasicMaterial
+          color={hovered || selected ? '#111827' : isOccupied ? vis.hex : '#cbd5e1'}
+          transparent
+          opacity={hovered || selected ? 0.28 : isOccupied ? 0.2 : 0.14}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/* Wallbox charging pedestal at back of bay */}
+      <group position={[0, 0, -1.12]}>
+        <mesh position={[0, 0.42, 0]} castShadow>
+          <boxGeometry args={[0.24, 0.84, 0.16]} />
+          <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.4} />
+        </mesh>
+        <mesh position={[0, 0.66, 0.09]}>
+          <boxGeometry args={[0.16, 0.14, 0.03]} />
+          <meshBasicMaterial color={isOccupied ? vis.glow : '#94a3b8'} toneMapped={false} />
+        </mesh>
+      </group>
+
+      {/* Sculpted 3D EV when bay is occupied */}
+      {isOccupied ? (
+        <group
+          onPointerOver={(e) => {
+            e.stopPropagation();
+            onHover(terminal.terminalId);
+          }}
+          onPointerOut={(e) => {
+            e.stopPropagation();
+            onHover(null);
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect(terminal.terminalId);
+          }}
+        >
+          {/* Contact shadow */}
+          <mesh position={[0, 0.02, 0.05]} rotation-x={-Math.PI / 2}>
+            <planeGeometry args={[1.16, 2.1]} />
+            <meshBasicMaterial color="#0f172a" transparent opacity={0.22} depthWrite={false} />
+          </mesh>
+          {/* Lower chassis */}
+          <mesh position={[0, 0.32, 0.05]} castShadow receiveShadow>
+            <boxGeometry args={[1.02, 0.34, 1.96]} />
+            <meshStandardMaterial
+              color={paint}
+              roughness={0.24}
+              metalness={0.45}
+              emissive={hovered || selected ? vis.hex : '#000000'}
+              emissiveIntensity={hovered ? 0.24 : selected ? 0.14 : 0}
+            />
+          </mesh>
+          {/* Tinted glass cabin */}
+          <mesh position={[0, 0.58, 0.02]} castShadow>
+            <boxGeometry args={[0.86, 0.26, 1.08]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.14} metalness={0.78} />
+          </mesh>
+          {/* Status roof beacon bar (green=charging, amber=stopped, blue=completed) */}
+          <mesh position={[0, 0.73, 0.02]}>
+            <boxGeometry args={[0.52, 0.06, 0.22]} />
+            <meshBasicMaterial color={vis.glow} toneMapped={false} />
+          </mesh>
+          {/* Front charge status nose bar */}
+          <mesh position={[0, 0.34, 1.04]}>
+            <boxGeometry args={[0.62, 0.07, 0.04]} />
+            <meshBasicMaterial color={vis.glow} toneMapped={false} />
+          </mesh>
+          {/* 4 wheels */}
+          {[
+            [-0.5, 0.16, -0.58],
+            [0.5, 0.16, -0.58],
+            [-0.5, 0.16, 0.64],
+            [0.5, 0.16, 0.64],
+          ].map(([wx, wy, wz], wi) => (
+            <mesh key={wi} position={[wx, wy, wz]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.16, 0.16, 0.11, 10]} />
+              <meshStandardMaterial color="#111827" roughness={0.85} />
+            </mesh>
+          ))}
+        </group>
+      ) : null}
+
+      {/* Floating Apple-style Hover Tooltip directly above the car */}
+      {hovered ? (
+        <Html position={[0, 1.45, 0]} center zIndexRange={[20, 10]}>
+          <div className="pointer-events-none w-60 select-none rounded-2xl border border-black/[0.08] bg-white/95 p-3 text-[#111827] shadow-xl backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-mono text-xs font-bold text-[#111827]">
+                {terminal.vehicleId ?? terminal.terminalId}{' '}
+                <span className="font-normal text-[#6b7280]">
+                  · {terminal.terminalId} ({terminal.floor})
+                </span>
+              </div>
+              {terminal.isUrgent ? (
+                <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-red-600">
+                  Urgent
+                </span>
+              ) : null}
+            </div>
+
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                style={{ backgroundColor: vis.pillBg, color: vis.pillText }}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: vis.hex }}
+                />
+                {vis.label}
+              </span>
+              <span className="font-mono text-sm font-bold tabular-nums text-[#111827]">
+                {terminal.currentKw.toFixed(1)}
+                <span className="ml-0.5 text-[10.5px] font-normal text-[#6b7280]">
+                  / {terminal.maxKw} kW
+                </span>
+              </span>
+            </div>
+
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+              <div
+                className="h-full rounded-full"
+                style={{ width: `${Math.max(isOccupied ? 4 : 0, powerPct)}%`, backgroundColor: vis.hex }}
+              />
+            </div>
+
+            {isOccupied ? (
+              <div className="mt-2 space-y-1 text-[11px] text-[#4b5563]">
+                <div className="flex items-center justify-between font-mono tabular-nums">
+                  <span>
+                    SOC {terminal.socPct ?? '—'}% → {terminal.targetSocPct ?? '—'}%
+                  </span>
+                  <span>Dep {terminal.departure ?? '—'}</span>
+                </div>
+                <div className="flex items-center justify-between font-mono text-[10.5px] text-[#6b7280] tabular-nums">
+                  <span>
+                    Delivered {terminal.deliveredKwh.toFixed(1)} / {terminal.needKwh.toFixed(1)} kWh
+                  </span>
+                </div>
+                {terminal.explanation ? (
+                  <p className="border-t border-slate-100 pt-1.5 text-[10.5px] leading-snug text-[#6b7280]">
+                    {terminal.explanation}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <p className="mt-2 text-[11px] text-[#6b7280]">
+                Open terminal · 0.0 kW · Ready for plug-in
+              </p>
+            )}
+          </div>
+        </Html>
+      ) : null}
+    </group>
+  );
+}
+
+interface PlacedBayWithSeed extends PlacedBay {
+  bayIndexSeed: number;
+}
+
+function CameraPresetMover({ viewMode }: { viewMode: FacilityViewMode }) {
+  const camera = useThree((s) => s.camera);
+  const controls = useThree((s) => s.controls) as unknown as {
+    target: THREE.Vector3;
+    update?: () => void;
+  } | null;
+  const goalRef = useRef<{ pos: THREE.Vector3; tgt: THREE.Vector3 } | null>(null);
+
+  useEffect(() => {
+    if (viewMode === 'full') {
+      goalRef.current = { pos: new THREE.Vector3(17, 13, 19), tgt: new THREE.Vector3(0, 4.5, 0) };
+    } else if (viewMode === 'cutaway') {
+      goalRef.current = { pos: new THREE.Vector3(14, 12.5, 16), tgt: new THREE.Vector3(0, 1.8, 0) };
+    } else if (viewMode === 'p1') {
+      goalRef.current = { pos: new THREE.Vector3(0.5, 16, 13), tgt: new THREE.Vector3(0, 0.4, 0) };
+    } else {
+      goalRef.current = { pos: new THREE.Vector3(0.5, 17, 13), tgt: new THREE.Vector3(0, 2.5, 0) };
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    const cancel = () => {
+      goalRef.current = null;
+    };
+    window.addEventListener('pointerdown', cancel, { passive: true });
+    window.addEventListener('wheel', cancel, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', cancel);
+      window.removeEventListener('wheel', cancel);
+    };
+  }, []);
+
+  useFrame((_, delta) => {
+    if (!goalRef.current || !controls) return;
+    const k = 1 - Math.exp(-delta * 4.5);
+    camera.position.lerp(goalRef.current.pos, k);
+    controls.target.lerp(goalRef.current.tgt, k);
+    controls.update?.();
+    if (
+      camera.position.distanceTo(goalRef.current.pos) < 0.15 &&
+      controls.target.distanceTo(goalRef.current.tgt) < 0.1
+    ) {
+      goalRef.current = null;
+    }
+  });
+
+  return null;
+}
+
+function SingleBuildingScene({
+  site,
+  terminals,
+  solarKw,
+  online,
+  viewMode,
+  selectedTerminalId,
+  onSelectTerminal,
+}: FacilityBuilding3DProps & { viewMode: FacilityViewMode }) {
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.body.style.cursor = hoveredId ? 'pointer' : 'auto';
+    return () => {
+      document.body.style.cursor = 'auto';
+    };
+  }, [hoveredId]);
+
+  const wallTex = useMemo(
+    () => getCurtainWallTexture(curtainStyle(site.id), online),
+    [site.id, online],
+  );
+  const roofTex = useMemo(() => getRoofMembraneTexture(), []);
+  const plazaTex = useMemo(() => getConcretePlazaTexture(), []);
+  const solarTex = useMemo(() => getSolarPanelTexture(), []);
+
+  // Size the parking podium cleanly to hold all bays on P1 & P2 with generous aisle spacing.
+  const p1Terms = useMemo(() => terminals.filter((t) => t.floor === 'P1'), [terminals]);
+  const p2Terms = useMemo(() => terminals.filter((t) => t.floor === 'P2'), [terminals]);
+  const maxPerFloor = Math.max(p1Terms.length, p2Terms.length, 8);
+  const colsPerRow = Math.max(5, Math.ceil(maxPerFloor / 2));
+  const podiumW = Math.max(12, colsPerRow * 1.9 + 2.4);
+  const podiumD = 10.6;
+  const upperH = Math.max(6.2, site.layout.h * 0.72);
+
+  const placedBays = useMemo<PlacedBayWithSeed[]>(() => {
+    const out: PlacedBayWithSeed[] = [];
+    const layoutFloor = (list: ParkingTerminal[], floorY: number) => {
+      const topCount = Math.ceil(list.length / 2);
+      const botCount = list.length - topCount;
+      const xSpan = podiumW - 3.0;
+      list.forEach((term, idx) => {
+        const isTop = idx < topCount;
+        const rowIdx = isTop ? idx : idx - topCount;
+        const rowCount = isTop ? topCount : botCount;
+        const t = rowCount > 1 ? rowIdx / (rowCount - 1) : 0.5;
+        const bx = -xSpan / 2 + t * xSpan;
+        const bz = isTop ? -podiumD * 0.31 : podiumD * 0.31;
+        out.push({
+          terminal: term,
+          x: bx,
+          y: floorY,
+          z: bz,
+          rotY: isTop ? 0 : Math.PI,
+          paint: CAR_PAINTS[(term.bayIndex + site.seed) % CAR_PAINTS.length],
+          bayIndexSeed: term.bayIndex * 0.7,
+        });
+      });
+    };
+    layoutFloor(p1Terms, DECK_1_Y + 0.08);
+    layoutFloor(p2Terms, DECK_2_Y + 0.08);
+    return out;
+  }, [p1Terms, p2Terms, podiumW, podiumD, site.seed]);
+
+  const showP1 = viewMode !== 'p2';
+  const showP2 = viewMode !== 'p1';
+  const showUpperSolid = viewMode === 'full';
+  const showUpperGhost = viewMode === 'cutaway';
+
+  const solarGlow = online ? Math.min(0.28, Math.max(0.05, solarKw / 180)) : 0;
+
+  return (
+    <>
+      <color attach="background" args={['#eef1f5']} />
+      <Environment resolution={256} frames={1}>
+        <Lightformer
+          form="rect"
+          intensity={1.7}
+          color="#f0f7ff"
+          scale={[60, 60, 1]}
+          position={[0, 35, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+        />
+        <Lightformer
+          form="circle"
+          intensity={2.0}
+          color="#fffbeb"
+          scale={[20, 20, 1]}
+          position={[22, 24, 24]}
+          target={[0, 0, 0]}
+        />
+      </Environment>
+
+      <hemisphereLight args={['#eef6ff', '#d6dad4', 1.1]} />
+      <directionalLight
+        position={[18, 28, 16]}
+        intensity={1.55}
+        color="#fffdf8"
+        castShadow
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+        shadow-camera-left={-20}
+        shadow-camera-right={20}
+        shadow-camera-top={20}
+        shadow-camera-bottom={-20}
+      />
+
+      {/* Minimalist studio plinth */}
+      <mesh rotation-x={-Math.PI / 2} position={[0, -0.02, 0]} receiveShadow>
+        <planeGeometry args={[120, 120]} />
+        <meshStandardMaterial color="#e8ece9" roughness={0.95} />
+      </mesh>
+      <mesh position={[0, 0.04, 0]} receiveShadow>
+        <boxGeometry args={[podiumW + 3.2, 0.08, podiumD + 3.2]} />
+        <meshStandardMaterial map={plazaTex} roughness={0.86} />
+      </mesh>
+
+      {/* Floor P1 Deck */}
+      {showP1 ? (
+        <group>
+          <mesh position={[0, DECK_1_Y, 0]} receiveShadow>
+            <boxGeometry args={[podiumW, 0.16, podiumD]} />
+            <meshStandardMaterial color="#e4e6e3" roughness={0.84} />
+          </mesh>
+          {/* Center driving lane line on P1 */}
+          <mesh position={[0, DECK_1_Y + 0.09, 0]} rotation-x={-Math.PI / 2}>
+            <planeGeometry args={[podiumW - 1.6, 0.08]} />
+            <meshBasicMaterial color="#ffffff" transparent opacity={0.75} />
+          </mesh>
+        </group>
+      ) : null}
+
+      {/* Floor P2 Deck */}
+      {showP2 ? (
+        <group>
+          <mesh position={[0, DECK_2_Y, 0]} castShadow receiveShadow>
+            <boxGeometry args={[podiumW, 0.16, podiumD]} />
+            <meshStandardMaterial color="#e7e9e6" roughness={0.82} />
+          </mesh>
+          <mesh position={[0, DECK_2_Y + 0.09, 0]} rotation-x={-Math.PI / 2}>
+            <planeGeometry args={[podiumW - 1.6, 0.08]} />
+            <meshBasicMaterial color="#ffffff" transparent opacity={0.75} />
+          </mesh>
+          {/* Safety parapet rails around P2 */}
+          {[-podiumD / 2 + 0.1, podiumD / 2 - 0.1].map((rz, i) => (
+            <mesh key={i} position={[0, DECK_2_Y + 0.45, rz]}>
+              <boxGeometry args={[podiumW - 0.4, 0.07, 0.06]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.55} roughness={0.35} />
+            </mesh>
+          ))}
+        </group>
+      ) : null}
+
+      {/* Structural perimeter columns */}
+      {[-podiumW / 2 + 0.25, 0, podiumW / 2 - 0.25].map((cx, ci) =>
+        [-podiumD / 2 + 0.25, podiumD / 2 - 0.25].map((cz, zi) => (
+          <mesh
+            key={`${ci}-${zi}`}
+            position={[cx, (viewMode === 'p1' ? DECK_2_Y : PODIUM_H) / 2, cz]}
+            castShadow
+          >
+            <boxGeometry args={[0.36, viewMode === 'p1' ? DECK_2_Y : PODIUM_H, 0.36]} />
+            <meshStandardMaterial color="#f1f0ec" roughness={0.55} />
+          </mesh>
+        )),
+      )}
+
+      {/* Interactive Parked EVs across P1 & P2 */}
+      {placedBays
+        .filter((b) => (b.terminal.floor === 'P1' ? showP1 : showP2))
+        .map((bay) => (
+          <InteractiveParkedEv
+            key={bay.terminal.terminalId}
+            bay={bay}
+            hovered={hoveredId === bay.terminal.terminalId}
+            selected={selectedTerminalId === bay.terminal.terminalId}
+            onHover={setHoveredId}
+            onSelect={(id) => onSelectTerminal?.(id)}
+          />
+        ))}
+
+      {/* Upper Building Mass + Rooftop Solar Deck */}
+      {showUpperSolid ? (
+        <group position={[0, PODIUM_H, 0]}>
+          {/* Transfer slab */}
+          <mesh position={[0, 0.12, 0]} castShadow receiveShadow>
+            <boxGeometry args={[podiumW + 0.2, 0.24, podiumD + 0.2]} />
+            <meshStandardMaterial color="#efede8" roughness={0.65} />
+          </mesh>
+          {/* Main architectural facade volume */}
+          <mesh position={[0, 0.24 + upperH / 2, 0]} castShadow receiveShadow>
+            <boxGeometry args={[podiumW - 0.4, upperH, podiumD - 0.5]} />
+            <meshStandardMaterial map={wallTex} roughness={0.32} metalness={0.18} />
+          </mesh>
+          {/* Roof membrane cap */}
+          <mesh position={[0, 0.24 + upperH + 0.06, 0]} receiveShadow>
+            <boxGeometry args={[podiumW - 0.4, 0.12, podiumD - 0.5]} />
+            <meshStandardMaterial map={roofTex} roughness={0.85} />
+          </mesh>
+          {/* Tilted monocrystalline rooftop solar arrays */}
+          {[-2.4, 0, 2.4].map((rz, ri) => (
+            <mesh
+              key={ri}
+              position={[0, 0.24 + upperH + 0.52, rz]}
+              rotation={[0.32, 0, 0]}
+              castShadow
+            >
+              <boxGeometry args={[podiumW - 2.4, 0.08, 1.85]} />
+              <meshStandardMaterial
+                map={solarTex}
+                metalness={0.58}
+                roughness={0.2}
+                emissive="#1d4ed8"
+                emissiveIntensity={solarGlow}
+              />
+            </mesh>
+          ))}
+        </group>
+      ) : null}
+
+      {/* Ghost architectural outline in Cutaway mode */}
+      {showUpperGhost ? (
+        <mesh position={[0, PODIUM_H + 0.24 + upperH / 2, 0]}>
+          <boxGeometry args={[podiumW - 0.4, upperH, podiumD - 0.5]} />
+          <meshStandardMaterial
+            color="#94a3b8"
+            transparent
+            opacity={0.1}
+            depthWrite={false}
+          />
+        </mesh>
+      ) : null}
+
+      <CameraPresetMover viewMode={viewMode} />
+      <OrbitControls
+        makeDefault
+        enableDamping
+        dampingFactor={0.08}
+        screenSpacePanning={false}
+        zoomToCursor
+        minDistance={5}
+        maxDistance={46}
+        maxPolarAngle={Math.PI * 0.485}
+      />
+    </>
+  );
+}
+
+export function FacilityBuilding3D(props: FacilityBuilding3DProps) {
+  const [viewMode, setViewMode] = useState<FacilityViewMode>('cutaway');
+
+  const counts = useMemo(() => {
+    let charging = 0;
+    let stopped = 0;
+    let completed = 0;
+    for (const t of props.terminals) {
+      if (t.chargeState === 'charging') charging += 1;
+      else if (t.chargeState === 'stopped') stopped += 1;
+      else if (t.chargeState === 'completed') completed += 1;
+    }
+    return { charging, stopped, completed };
+  }, [props.terminals]);
+
+  return (
+    <div className="card overflow-hidden !p-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
+        <div>
+          <h2 className="section-title">{props.site.name} · 3D Building Model</h2>
+          <p className="mt-0.5 text-xs text-[#6b7280]">
+            Hover over any parked EV to inspect live kW draw and charging status
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="3D view mode">
+            {(
+              [
+                ['full', 'Full Building'],
+                ['cutaway', 'Parking Cutaway'],
+                ['p1', 'Floor P1'],
+                ['p2', 'Floor P2'],
+              ] as Array<[FacilityViewMode, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={viewMode === id}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  viewMode === id
+                    ? 'bg-white font-semibold text-[#111827] shadow-sm'
+                    : 'text-[#6b7280] hover:text-[#111827]'
+                }`}
+                onClick={() => setViewMode(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Color-coded Charging State Legend */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 bg-[#f8fafc] px-5 py-2 text-[11.5px] font-medium text-[#4b5563]">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-[#10b981]" />
+          Charging ({counts.charging})
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-[#f59e0b]" />
+          Stopped ({counts.stopped})
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-[#0ea5e9]" />
+          Completed ({counts.completed})
+        </span>
+        <span className="ml-auto text-[11px] text-[#6b7280]">
+          Drag to orbit · Right-drag to pan · Scroll to zoom
+        </span>
+      </div>
+
+      <Local3DBoundary
+        fallback={
+          <div className="flex h-[460px] items-center justify-center bg-[#f6f7f9] p-6 text-center text-xs text-[#6b7280]">
+            3D building viewport unavailable — switch to Floors &amp; Terminals for bay inspection.
+          </div>
+        }
+      >
+        <div className="relative h-[460px] w-full">
+          <Canvas
+            shadows
+            camera={{ position: [14, 12.5, 16], fov: 42 }}
+            dpr={[1, 2]}
+            gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
+          >
+            <SingleBuildingScene {...props} viewMode={viewMode} />
+          </Canvas>
+        </div>
+      </Local3DBoundary>
+    </div>
+  );
+}

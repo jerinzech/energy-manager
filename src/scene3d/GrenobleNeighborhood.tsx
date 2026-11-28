@@ -21,6 +21,7 @@ export interface GrenobleNeighborhoodProps {
   data: HqSnapshot;
   selectedSiteId: SiteId | null;
   onSelectSite: (id: SiteId) => void;
+  onOpenSite?: (id: SiteId) => void;
   cameraPreset: CameraPreset;
   cameraNonce?: number;
   navMode?: NavMode;
@@ -541,6 +542,7 @@ function NeighborhoodScene({
   data,
   selectedSiteId,
   onSelectSite,
+  onOpenSite,
   cameraPreset,
   cameraNonce = 0,
   navMode = 'pan',
@@ -704,6 +706,7 @@ function NeighborhoodScene({
           visualMode={visualMode}
           room={activeRoom}
           onSelect={onSelectSite}
+          onOpenSite={onOpenSite}
         />
       ))}
 

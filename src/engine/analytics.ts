@@ -7,6 +7,9 @@ import type {
 } from './types';
 import { DT, round1 } from './time';
 
+export type TimeframeRange = '1D' | '1W' | '1M' | '1Y' | 'MAX';
+export type CarChargeState = 'charging' | 'stopped' | 'completed' | 'idle';
+
 export interface MonthlyPortfolioPoint {
   month: string;
   yearIndex: 1 | 2;
@@ -19,6 +22,32 @@ export interface MonthlyPortfolioPoint {
   incidents: number;
 }
 
+export interface PortfolioSeriesPoint {
+  label: string;
+  generated: number;
+  saved: number;
+  sold: number;
+  energyUnit: 'kWh' | 'MWh';
+  moneySavedEur: number;
+  moneyGeneratedEur: number;
+  totalValueEur: number;
+  incidents: number;
+}
+
+export interface PortfolioPeriodSummary {
+  range: TimeframeRange;
+  periodLabel: string;
+  energyUnit: 'kWh' | 'MWh';
+  generated: number;
+  saved: number;
+  sold: number;
+  moneySavedEur: number;
+  moneyGeneratedEur: number;
+  totalValueEur: number;
+  incidents: number;
+  resolvedIncidents: number;
+}
+
 export interface BuildingAnalyticsRow {
   id: SiteId;
   name: string;
@@ -27,6 +56,7 @@ export interface BuildingAnalyticsRow {
   online: boolean;
   breaching: boolean;
   sellToGrid: boolean;
+  energyUnit: 'kWh' | 'MWh';
   generatedKwh: number;
   savedKwh: number;
   soldKwh: number;
@@ -68,7 +98,10 @@ export interface PortfolioAnalytics {
     resolvedIncidents: number;
   };
   monthly24: MonthlyPortfolioPoint[];
+  history: Record<TimeframeRange, PortfolioSeriesPoint[]>;
+  summaryByRange: Record<TimeframeRange, PortfolioPeriodSummary>;
   byBuilding: BuildingAnalyticsRow[];
+  byBuildingByRange: Record<TimeframeRange, BuildingAnalyticsRow[]>;
   exchangeLedger: EnergyExchangeEntry[];
 }
 
@@ -109,6 +142,21 @@ export interface SavingsPoint {
   savedKwh: number;
   generatedKwh: number;
   soldKwh: number;
+  unit: 'kWh' | 'MWh';
+}
+
+export interface FacilityPeriodTotal {
+  range: TimeframeRange;
+  periodLabel: string;
+  unit: 'kWh' | 'MWh';
+  saved: number;
+  generated: number;
+  sold: number;
+  boughtKwh: number;
+  boughtCostEur: number;
+  soldRevenueEur: number;
+  peakAndArbitrageEur: number;
+  netPositionEur: number;
 }
 
 export interface FloorPowerStat {
@@ -127,11 +175,15 @@ export interface ParkingTerminal {
   floor: 'P1' | 'P2';
   bayIndex: number;
   status: 'charging' | 'scheduled' | 'urgent' | 'idle' | 'offline';
+  chargeState: CarChargeState;
+  isUrgent: boolean;
   currentKw: number;
   maxKw: number;
   vehicleId: string | null;
   socPct: number | null;
   targetSocPct: number | null;
+  deliveredKwh: number;
+  needKwh: number;
   departure: string | null;
   windowLabel: string | null;
   explanation: string | null;
@@ -140,11 +192,8 @@ export interface ParkingTerminal {
 export interface FacilityTelemetry {
   savedKwhToday: number;
   alerts: FacilityAlert[];
-  savingsHistory: {
-    '1D': SavingsPoint[];
-    '1W': SavingsPoint[];
-    '1M': SavingsPoint[];
-  };
+  savingsHistory: Record<TimeframeRange, SavingsPoint[]>;
+  periodTotals: Record<TimeframeRange, FacilityPeriodTotal>;
   monetisation: {
     boughtKwh: number;
     boughtCostEur: number;
@@ -211,7 +260,10 @@ function estimateSiteDailyRow(site: HqSiteSummary, serverOnline: boolean): Build
   const generatedKwh = effectiveOn ? Math.round(site.solarKwh) : 0;
   const peakCutKw = Math.max(0, site.baselinePeakKw - site.peakKw);
   const savedKwh = effectiveOn
-    ? Math.round(peakCutKw * 2.4 + (site.optimized ? site.solarKwh * (site.solarSelfPct / 100) * 0.55 : 14))
+    ? Math.round(
+        peakCutKw * 2.4 +
+          (site.optimized ? site.solarKwh * (site.solarSelfPct / 100) * 0.55 : 14),
+      )
     : 0;
   const soldKwh =
     effectiveOn && site.sellToGrid
@@ -235,6 +287,7 @@ function estimateSiteDailyRow(site: HqSiteSummary, serverOnline: boolean): Build
     online: effectiveOn,
     breaching: effectiveOn && (site.breaching || site.currentKw > site.capKw),
     sellToGrid: effectiveOn && site.sellToGrid,
+    energyUnit: 'kWh',
     generatedKwh,
     savedKwh,
     soldKwh,
@@ -242,6 +295,39 @@ function estimateSiteDailyRow(site: HqSiteSummary, serverOnline: boolean): Build
     moneySavedEur,
     moneyGeneratedEur,
     netValueEur: round1(moneySavedEur + moneyGeneratedEur),
+  };
+}
+
+function scaleBuildingRow(
+  row: BuildingAnalyticsRow,
+  multiplier: number,
+  unit: 'kWh' | 'MWh',
+): BuildingAnalyticsRow {
+  const div = unit === 'MWh' ? 1000 : 1;
+  const moneySavedEur = Math.round(row.moneySavedEur * multiplier);
+  const moneyGeneratedEur = Math.round(row.moneyGeneratedEur * multiplier);
+  return {
+    ...row,
+    energyUnit: unit,
+    generatedKwh:
+      unit === 'MWh'
+        ? round1((row.generatedKwh * multiplier) / div)
+        : Math.round(row.generatedKwh * multiplier),
+    savedKwh:
+      unit === 'MWh'
+        ? round1((row.savedKwh * multiplier) / div)
+        : Math.round(row.savedKwh * multiplier),
+    soldKwh:
+      unit === 'MWh'
+        ? round1((row.soldKwh * multiplier) / div)
+        : Math.round(row.soldKwh * multiplier),
+    boughtKwh:
+      unit === 'MWh'
+        ? round1((row.boughtKwh * multiplier) / div)
+        : Math.round(row.boughtKwh * multiplier),
+    moneySavedEur,
+    moneyGeneratedEur,
+    netValueEur: moneySavedEur + moneyGeneratedEur,
   };
 }
 
@@ -272,17 +358,24 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
   const monthly24: MonthlyPortfolioPoint[] = MONTHS_24.map((m, idx) => {
     const maturity = m.yearIndex === 2 ? 1.18 : 0.88 + idx * 0.015;
     const aiBoost = 0.82 + optimizedRatio * 0.36;
-    const generatedMwh = round1(((baseDailyGen * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.12 : 1)) / 1000));
-    const savedMwh = round1(((baseDailySave * 30 * m.loadFactor * maturity * aiBoost) / 1000));
+    const generatedMwh = round1(
+      (baseDailyGen * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.12 : 1)) / 1000,
+    );
+    const savedMwh = round1(
+      (baseDailySave * 30 * m.loadFactor * maturity * aiBoost) / 1000,
+    );
     const soldMwh = round1(
-      ((baseDailySold * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.24 : 0.92)) / 1000),
+      (baseDailySold * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.24 : 0.92)) / 1000,
     );
     const moneySavedEur = Math.round(savedMwh * 235);
     const moneyGeneratedEur = Math.round(soldMwh * 180);
-    const baseIncidents = m.yearIndex === 1 ? Math.round(5.5 * m.loadFactor) : Math.round(2.1 * m.loadFactor);
+    const baseIncidents =
+      m.yearIndex === 1 ? Math.round(5.5 * m.loadFactor) : Math.round(2.1 * m.loadFactor);
     const incidents = Math.max(
       0,
-      baseIncidents - (hq.agenticRouting ? 1 : 0) + (hq.scenario === 'unexpected' && idx === 23 ? 2 : 0),
+      baseIncidents -
+        (hq.agenticRouting ? 1 : 0) +
+        (hq.scenario === 'unexpected' && idx === 23 ? 2 : 0),
     );
 
     return {
@@ -306,9 +399,185 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
   const twoYearIncidents = monthly24.reduce((s, m) => s + m.incidents, 0);
 
   const activeBreaches = byBuilding.filter((b) => b.breaching).length;
-  const guardianAlerts = hq.agentFeed.filter((n) => !n.acknowledged && n.severity === 'guardian').length;
+  const guardianAlerts = hq.agentFeed.filter(
+    (n) => !n.acknowledged && n.severity === 'guardian',
+  ).length;
   const activeIncidents = activeBreaches + guardianAlerts;
   const resolvedIncidents = Math.max(0, twoYearIncidents - activeIncidents);
+
+  // Build 1D (14 hourly buckets 06:00–19:00), 1W (7 days), 1M (30 days), 1Y (12 months), MAX (24 months)
+  const sunBellWeights = Array.from({ length: 14 }, (_, h) => {
+    const hour = 6 + h;
+    return hour >= 7 && hour <= 19 ? Math.max(0.04, Math.sin(((hour - 7) / 12) * Math.PI)) : 0.02;
+  });
+  const sunBellSum = sunBellWeights.reduce((a, b) => a + b, 0);
+  const peakShiftWeights = [
+    0.03, 0.05, 0.09, 0.13, 0.12, 0.11, 0.1, 0.09, 0.07, 0.06, 0.05, 0.04, 0.04, 0.02,
+  ];
+  const shiftSum = peakShiftWeights.reduce((a, b) => a + b, 0);
+
+  const series1D: PortfolioSeriesPoint[] = Array.from({ length: 14 }, (_, h) => {
+    const genW = sunBellWeights[h] / sunBellSum;
+    const savW = peakShiftWeights[h] / shiftSum;
+    const generated = round1(generatedKwhToday * genW);
+    const saved = round1(savedKwhToday * savW);
+    const sold = round1(soldKwhToday * (genW * 0.7 + savW * 0.3));
+    const moneySavedEur = round1(moneySavedTodayEur * savW);
+    const moneyGeneratedEur = round1(moneyGeneratedTodayEur * (genW * 0.7 + savW * 0.3));
+    const hourIncidents =
+      activeIncidents > 0 && (h === 3 || (hq.scenario === 'unexpected' && h === 6))
+        ? 1
+        : 0;
+    return {
+      label: `${String(6 + h).padStart(2, '0')}:00`,
+      generated,
+      saved,
+      sold,
+      energyUnit: 'kWh',
+      moneySavedEur,
+      moneyGeneratedEur,
+      totalValueEur: round1(moneySavedEur + moneyGeneratedEur),
+      incidents: hourIncidents,
+    };
+  });
+
+  const weekDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const series1W: PortfolioSeriesPoint[] = weekDays.map((label, idx) => {
+    const loadF = idx >= 5 ? 0.56 : 0.92 + ((idx * 11) % 21) / 100;
+    const sunF = idx === 2 ? 0.68 : 0.88 + ((idx * 17) % 24) / 100;
+    const generated = Math.round(generatedKwhToday * sunF);
+    const saved = Math.round(savedKwhToday * loadF);
+    const sold = Math.round(soldKwhToday * sunF);
+    const moneySavedEur = Math.round(moneySavedTodayEur * loadF);
+    const moneyGeneratedEur = Math.round(moneyGeneratedTodayEur * sunF);
+    const incidents = idx === 3 || (idx === 0 && activeIncidents > 0) ? 1 : 0;
+    return {
+      label,
+      generated,
+      saved,
+      sold,
+      energyUnit: 'kWh',
+      moneySavedEur,
+      moneyGeneratedEur,
+      totalValueEur: moneySavedEur + moneyGeneratedEur,
+      incidents,
+    };
+  });
+
+  const series1M: PortfolioSeriesPoint[] = hq.pilot30Day.map((d, idx) => {
+    const sunF = d.type === 'Cloudy' ? 0.48 : d.type === 'Cold' ? 0.78 : 1.02 + (idx % 4) * 0.04;
+    const loadF = d.type === 'Unexpected' ? 1.18 : 0.88 + ((idx * 13) % 26) / 100;
+    const generated = Math.round(generatedKwhToday * sunF);
+    const saved = Math.round(savedKwhToday * loadF);
+    const sold = Math.round(soldKwhToday * sunF);
+    const moneySavedEur = Math.round(moneySavedTodayEur * loadF);
+    const moneyGeneratedEur = Math.round(moneyGeneratedTodayEur * sunF);
+    const incidents = d.type === 'Unexpected' && idx % 10 === 4 ? 1 : 0;
+    return {
+      label: d.label,
+      generated,
+      saved,
+      sold,
+      energyUnit: 'kWh',
+      moneySavedEur,
+      moneyGeneratedEur,
+      totalValueEur: moneySavedEur + moneyGeneratedEur,
+      incidents,
+    };
+  });
+
+  const toMonthlyPoint = (m: MonthlyPortfolioPoint): PortfolioSeriesPoint => ({
+    label: m.month,
+    generated: m.generatedMwh,
+    saved: m.savedMwh,
+    sold: m.soldMwh,
+    energyUnit: 'MWh',
+    moneySavedEur: m.moneySavedEur,
+    moneyGeneratedEur: m.moneyGeneratedEur,
+    totalValueEur: m.totalValueEur,
+    incidents: m.incidents,
+  });
+
+  const series1Y = monthly24.slice(-12).map(toMonthlyPoint);
+  const seriesMax = monthly24.map(toMonthlyPoint);
+
+  const history: Record<TimeframeRange, PortfolioSeriesPoint[]> = {
+    '1D': series1D,
+    '1W': series1W,
+    '1M': series1M,
+    '1Y': series1Y,
+    MAX: seriesMax,
+  };
+
+  const sumSeries = (
+    range: TimeframeRange,
+    periodLabel: string,
+    pts: PortfolioSeriesPoint[],
+  ): PortfolioPeriodSummary => {
+    const energyUnit = pts[0]?.energyUnit ?? 'MWh';
+    const generated = round1(pts.reduce((s, p) => s + p.generated, 0));
+    const saved = round1(pts.reduce((s, p) => s + p.saved, 0));
+    const sold = round1(pts.reduce((s, p) => s + p.sold, 0));
+    const moneySavedEur = Math.round(pts.reduce((s, p) => s + p.moneySavedEur, 0));
+    const moneyGeneratedEur = Math.round(pts.reduce((s, p) => s + p.moneyGeneratedEur, 0));
+    const incidents = Math.max(
+      activeIncidents,
+      pts.reduce((s, p) => s + p.incidents, 0),
+    );
+    return {
+      range,
+      periodLabel,
+      energyUnit,
+      generated: energyUnit === 'kWh' ? Math.round(generated) : generated,
+      saved: energyUnit === 'kWh' ? Math.round(saved) : saved,
+      sold: energyUnit === 'kWh' ? Math.round(sold) : sold,
+      moneySavedEur,
+      moneyGeneratedEur,
+      totalValueEur: moneySavedEur + moneyGeneratedEur,
+      incidents,
+      resolvedIncidents: Math.max(0, incidents - activeIncidents),
+    };
+  };
+
+  const summaryByRange: Record<TimeframeRange, PortfolioPeriodSummary> = {
+    '1D': {
+      range: '1D',
+      periodLabel: 'Today (1D)',
+      energyUnit: 'kWh',
+      generated: generatedKwhToday,
+      saved: savedKwhToday,
+      sold: soldKwhToday,
+      moneySavedEur: Math.round(moneySavedTodayEur),
+      moneyGeneratedEur: Math.round(moneyGeneratedTodayEur),
+      totalValueEur: Math.round(netBenefitTodayEur),
+      incidents: activeIncidents,
+      resolvedIncidents: Math.max(0, hq.agentFeed.length - activeIncidents),
+    },
+    '1W': sumSeries('1W', 'Last 7 Days (1W)', series1W),
+    '1M': sumSeries('1M', 'Last 30 Days (1M)', series1M),
+    '1Y': sumSeries('1Y', 'Trailing 12 Months (1Y)', series1Y),
+    MAX: {
+      range: 'MAX',
+      periodLabel: 'All-Time · 2 Years (MAX)',
+      energyUnit: 'MWh',
+      generated: twoYearGeneratedMwh,
+      saved: twoYearSavedMwh,
+      sold: twoYearSoldMwh,
+      moneySavedEur: twoYearMoneySavedEur,
+      moneyGeneratedEur: twoYearMoneyGeneratedEur,
+      totalValueEur: twoYearMoneySavedEur + twoYearMoneyGeneratedEur,
+      incidents: twoYearIncidents,
+      resolvedIncidents,
+    },
+  };
+
+  const byBuildingByRange: Record<TimeframeRange, BuildingAnalyticsRow[]> = {
+    '1D': byBuilding,
+    '1W': byBuilding.map((row) => scaleBuildingRow(row, 6.4, 'kWh')),
+    '1M': byBuilding.map((row) => scaleBuildingRow(row, 28.5, 'kWh')),
+    '1Y': byBuilding.map((row) => scaleBuildingRow(row, 342, 'MWh')),
+    MAX: byBuilding.map((row) => scaleBuildingRow(row, 685, 'MWh')),
+  };
 
   const exchangeTemplates: Array<{
     offsetMin: number;
@@ -333,8 +602,7 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
   const baseClockMin = 6 * 60 + hq.clock.slot * 15;
   const exchangeLedger: EnergyExchangeEntry[] = exchangeTemplates.map((tpl, idx) => {
     const siteRow = byBuilding.find((b) => b.id === tpl.siteId);
-    const boost =
-      tpl.direction === 'Sold to' && siteRow?.sellToGrid ? 1.35 : 1.0;
+    const boost = tpl.direction === 'Sold to' && siteRow?.sellToGrid ? 1.35 : 1.0;
     const kwh = Math.max(8, Math.round(tpl.kwhBase * boost));
     const amountEur = round1(kwh * tpl.rate);
     const mins = ((baseClockMin + tpl.offsetMin) % 1440 + 1440) % 1440;
@@ -374,7 +642,10 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
       resolvedIncidents,
     },
     monthly24,
+    history,
+    summaryByRange,
     byBuilding,
+    byBuildingByRange,
     exchangeLedger,
   };
 }
@@ -389,7 +660,7 @@ export function buildAnalyticsReportCsv(hq: HqSnapshot): string {
   lines.push('');
 
   lines.push('PORTFOLIO SUMMARY');
-  lines.push('Metric,Today,2-Year (24M)');
+  lines.push('Metric,Today (1D),2-Year (MAX)');
   lines.push(`Energy Generated,${analytics.totals.generatedKwhToday} kWh,${analytics.totals.twoYearGeneratedMwh} MWh`);
   lines.push(`Energy Saved,${analytics.totals.savedKwhToday} kWh,${analytics.totals.twoYearSavedMwh} MWh`);
   lines.push(`Energy Sold,${analytics.totals.soldKwhToday} kWh,${analytics.totals.twoYearSoldMwh} MWh`);
@@ -647,7 +918,7 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
     });
   }
 
-  // 2. Energy Saved 1D / 1W / 1M Series
+  // 2. Energy Saved 1D / 1W / 1M / 1Y / MAX Series
   const dayBuckets: SavingsPoint[] = [];
   for (let h = 0; h < 14; h += 1) {
     const startSlot = h * 4;
@@ -665,6 +936,7 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
       savedKwh: round1(savedSum + (state.optimized ? 2.4 : 0.4)),
       generatedKwh: round1(genSum),
       soldKwh: round1(soldSum),
+      unit: 'kWh',
     });
   }
 
@@ -672,6 +944,7 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
     12,
     Math.round(dayBuckets.reduce((s, b) => s + b.savedKwh, 0)),
   );
+  const dailySoldBase = state.sellToGrid ? sim.dailyExportKwh : sim.solarKwh * 0.22;
 
   const weekDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const weekSeries: SavingsPoint[] = weekDays.map((label, idx) => {
@@ -680,9 +953,8 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
       label,
       savedKwh: Math.round(savedKwhToday * wFactor),
       generatedKwh: Math.round(sim.solarKwh * (0.82 + ((idx * 17) % 35) / 100)),
-      soldKwh: Math.round(
-        (state.sellToGrid ? sim.dailyExportKwh : sim.solarKwh * 0.22) * wFactor,
-      ),
+      soldKwh: Math.round(dailySoldBase * wFactor),
+      unit: 'kWh',
     };
   });
 
@@ -691,10 +963,30 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
     return {
       label: d.label,
       savedKwh: Math.max(8, Math.round(savedKwhToday * mFactor)),
-      generatedKwh: Math.round(sim.solarKwh * (d.type === 'Cloudy' ? 0.48 : 1.04) * (0.9 + (idx % 5) * 0.04)),
-      soldKwh: Math.round(
-        (state.sellToGrid ? sim.dailyExportKwh : sim.solarKwh * 0.2) * mFactor,
+      generatedKwh: Math.round(
+        sim.solarKwh * (d.type === 'Cloudy' ? 0.48 : 1.04) * (0.9 + (idx % 5) * 0.04),
       ),
+      soldKwh: Math.round(dailySoldBase * mFactor),
+      unit: 'kWh',
+    };
+  });
+
+  const yearSeries: SavingsPoint[] = MONTHS_24.slice(-12).map((m) => ({
+    label: m.label,
+    savedKwh: Math.round(savedKwhToday * 29 * m.loadFactor * (state.optimized ? 1.08 : 0.72)),
+    generatedKwh: Math.round(sim.solarKwh * 30 * m.sunFactor),
+    soldKwh: Math.round(dailySoldBase * 30 * m.sunFactor),
+    unit: 'kWh',
+  }));
+
+  const maxSeries: SavingsPoint[] = MONTHS_24.map((m, idx) => {
+    const maturity = m.yearIndex === 2 ? 1.14 : 0.86 + idx * 0.015;
+    return {
+      label: m.label,
+      savedKwh: round1((savedKwhToday * 29 * m.loadFactor * maturity) / 1000),
+      generatedKwh: round1((sim.solarKwh * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.08 : 1)) / 1000),
+      soldKwh: round1((dailySoldBase * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.18 : 0.92)) / 1000),
+      unit: 'MWh',
     };
   });
 
@@ -707,9 +999,60 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
   const soldRevenueEur = energized ? round1(sim.dailyExportRevenueEur) : 0;
   const peakDemandSavedEur = energized ? round1(sim.economics.peakSavingEur) : 0;
   const arbitrageSavedEur = energized ? round1(sim.economics.energySavingEur) : 0;
+  const peakAndArbitrageToday = round1(peakDemandSavedEur + arbitrageSavedEur);
   const netPositionEur = round1(
     soldRevenueEur + peakDemandSavedEur + arbitrageSavedEur - boughtCostEur * 0.15,
   );
+
+  const buildPeriodTotal = (
+    range: TimeframeRange,
+    periodLabel: string,
+    pts: SavingsPoint[],
+    dayMultiplier: number,
+  ): FacilityPeriodTotal => {
+    const unit = pts[0]?.unit ?? 'kWh';
+    const saved = round1(pts.reduce((s, p) => s + p.savedKwh, 0));
+    const generated = round1(pts.reduce((s, p) => s + p.generatedKwh, 0));
+    const sold = round1(pts.reduce((s, p) => s + p.soldKwh, 0));
+    const periodBoughtKwh = Math.round(boughtKwh * dayMultiplier);
+    const periodBoughtCost = Math.round(boughtCostEur * dayMultiplier);
+    const periodSoldRev = Math.round(soldRevenueEur * dayMultiplier);
+    const periodPeakArb = Math.round(peakAndArbitrageToday * dayMultiplier);
+    const periodNet = Math.round(periodSoldRev + periodPeakArb - periodBoughtCost * 0.15);
+    return {
+      range,
+      periodLabel,
+      unit,
+      saved: unit === 'kWh' ? Math.round(saved) : saved,
+      generated: unit === 'kWh' ? Math.round(generated) : generated,
+      sold: unit === 'kWh' ? Math.round(sold) : sold,
+      boughtKwh: periodBoughtKwh,
+      boughtCostEur: periodBoughtCost,
+      soldRevenueEur: periodSoldRev,
+      peakAndArbitrageEur: periodPeakArb,
+      netPositionEur: periodNet,
+    };
+  };
+
+  const periodTotals: Record<TimeframeRange, FacilityPeriodTotal> = {
+    '1D': {
+      range: '1D',
+      periodLabel: 'Today (1D)',
+      unit: 'kWh',
+      saved: savedKwhToday,
+      generated: sim.solarKwh,
+      sold: soldKwh,
+      boughtKwh,
+      boughtCostEur,
+      soldRevenueEur,
+      peakAndArbitrageEur: peakAndArbitrageToday,
+      netPositionEur,
+    },
+    '1W': buildPeriodTotal('1W', 'Last 7 Days (1W)', weekSeries, 6.4),
+    '1M': buildPeriodTotal('1M', 'Last 30 Days (1M)', monthSeries, 28.5),
+    '1Y': buildPeriodTotal('1Y', 'Trailing 12 Months (1Y)', yearSeries, 342),
+    MAX: buildPeriodTotal('MAX', 'All-Time · 2 Years (MAX)', maxSeries, 685),
+  };
 
   // 4. Rooftop Energy Generation System
   const capacityKwPeak = Math.round(site.solarKwh * 0.24);
@@ -796,47 +1139,75 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
     const floor: 'P1' | 'P2' = idx < p1Count ? 'P1' : 'P2';
     const vehicle = sim.vehicles[idx] ?? null;
 
-    if (!energized) {
-      return {
-        terminalId: `T-${pad}`,
-        chargerId: `C-${pad}`,
-        floor,
-        bayIndex: bayNum,
-        status: 'offline',
-        currentKw: 0,
-        maxKw: 22,
-        vehicleId: vehicle?.id ?? null,
-        socPct: vehicle?.soc ?? null,
-        targetSocPct: vehicle?.targetSoc ?? null,
-        departure: vehicle?.dep ?? null,
-        windowLabel: vehicle?.windowLabel ?? null,
-        explanation: 'Building supply isolated.',
-      };
-    }
-
     if (!vehicle) {
       return {
         terminalId: `T-${pad}`,
         chargerId: `C-${pad}`,
         floor,
         bayIndex: bayNum,
-        status: 'idle',
+        status: energized ? 'idle' : 'offline',
+        chargeState: 'idle',
+        isUrgent: false,
         currentKw: 0,
         maxKw: 22,
         vehicleId: null,
         socPct: null,
         targetSocPct: null,
+        deliveredKwh: 0,
+        needKwh: 0,
         departure: null,
         windowLabel: null,
-        explanation: 'Open bay — ready for next arrival.',
+        explanation: energized ? 'Open bay — ready for next arrival.' : 'Building supply isolated.',
+      };
+    }
+
+    const deliveredSoFar = round1(
+      vehicle.allocKw.slice(0, slot + 1).reduce((s, kw) => s + kw * DT, 0),
+    );
+    const socNow = Math.min(
+      100,
+      Math.round(vehicle.soc + (deliveredSoFar / Math.max(1, vehicle.bat)) * 100),
+    );
+    const targetSoc = Math.round(vehicle.targetSoc);
+    const lastBlock =
+      vehicle.blocks.length > 0 ? vehicle.blocks[vehicle.blocks.length - 1] : -1;
+
+    if (!energized) {
+      return {
+        terminalId: `T-${pad}`,
+        chargerId: vehicle.charger,
+        floor,
+        bayIndex: bayNum,
+        status: 'offline',
+        chargeState: 'stopped',
+        isUrgent: false,
+        currentKw: 0,
+        maxKw: 22,
+        vehicleId: vehicle.id,
+        socPct: socNow,
+        targetSocPct: targetSoc,
+        deliveredKwh: deliveredSoFar,
+        needKwh: round1(vehicle.needKwh),
+        departure: vehicle.dep,
+        windowLabel: vehicle.windowLabel,
+        explanation: 'Stopped charging — building supply isolated.',
       };
     }
 
     const liveKw = round1(vehicle.allocKw[slot] ?? 0);
     const isUrgent = state.urgentIds.includes(vehicle.id) || vehicle.isUrgent;
+    const isCompleted =
+      liveKw <= 0.05 &&
+      ((lastBlock >= 0 && slot > lastBlock && vehicle.ready) ||
+        socNow >= targetSoc - 1 ||
+        deliveredSoFar >= vehicle.needKwh * 0.96);
+
+    const chargeState: CarChargeState =
+      liveKw > 0.05 ? 'charging' : isCompleted ? 'completed' : 'stopped';
+
     const status: ParkingTerminal['status'] = isUrgent
       ? 'urgent'
-      : liveKw > 0.05
+      : chargeState === 'charging'
         ? 'charging'
         : 'scheduled';
 
@@ -846,14 +1217,23 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
       floor,
       bayIndex: bayNum,
       status,
+      chargeState,
+      isUrgent,
       currentKw: liveKw,
       maxKw: 22,
       vehicleId: vehicle.id,
-      socPct: Math.round(vehicle.soc + ((vehicle.finalSoc - vehicle.soc) * Math.min(1, Math.max(0, (slot - vehicle.a) / Math.max(1, vehicle.d - vehicle.a))))),
-      targetSocPct: Math.round(vehicle.targetSoc),
+      socPct: isCompleted ? Math.max(socNow, targetSoc) : socNow,
+      targetSocPct: targetSoc,
+      deliveredKwh: isCompleted ? round1(vehicle.needKwh) : deliveredSoFar,
+      needKwh: round1(vehicle.needKwh),
       departure: vehicle.dep,
       windowLabel: vehicle.windowLabel,
-      explanation: vehicle.explanation,
+      explanation:
+        chargeState === 'completed'
+          ? `Completed charging (${targetSoc}% target reached ahead of ${vehicle.dep} departure).`
+          : chargeState === 'stopped'
+            ? `Stopped charging (0 kW) — scheduled window ${vehicle.windowLabel}.`
+            : vehicle.explanation,
     };
   });
 
@@ -864,7 +1244,10 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
       '1D': dayBuckets,
       '1W': weekSeries,
       '1M': monthSeries,
+      '1Y': yearSeries,
+      MAX: maxSeries,
     },
+    periodTotals,
     monetisation: {
       boughtKwh,
       boughtCostEur,

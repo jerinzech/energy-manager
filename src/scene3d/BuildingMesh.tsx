@@ -104,6 +104,7 @@ export interface BuildingMeshProps {
   visualMode?: BuildingVisualMode;
   room?: string;
   onSelect: (id: SiteId) => void;
+  onOpenSite?: (id: SiteId) => void;
 }
 
 function buildFacadeBoxGeometry(w: number, h: number, d: number): THREE.BoxGeometry {
@@ -566,6 +567,7 @@ export function BuildingMesh({
   visualMode = 'realistic',
   room = 'gem-demo',
   onSelect,
+  onOpenSite,
 }: BuildingMeshProps) {
   const { x, z, w, h, d, shape } = site.layout;
   const status = siteStatus(site);
@@ -1103,16 +1105,20 @@ export function BuildingMesh({
                 )}
                 <a
                   href={`/sites/${site.id}?room=${encodeURIComponent(room || 'gem-demo')}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onOpenSite) {
+                      e.preventDefault();
+                      onOpenSite(site.id);
+                    }
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-sans text-[11px] font-semibold no-underline transition-colors hover:no-underline"
                   style={{
                     backgroundColor: '#111827',
                     color: '#ffffff',
                   }}
                 >
-                  Open Dashboard ↗
+                  Open Dashboard
                 </a>
               </div>
             </div>

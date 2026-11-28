@@ -18,14 +18,16 @@ import {
   buildPortfolioAnalytics,
   type BuildingAnalyticsRow,
   type EnergyExchangeEntry,
-  type MonthlyPortfolioPoint,
+  type PortfolioSeriesPoint,
+  type TimeframeRange,
 } from '../engine';
 import { AppShell } from '../components/AppShell';
 import { DemoGuideDrawer } from '../components/DemoGuideDrawer';
 import { useHqSync, useRoomName } from '../sync/useNeighborhoodSync';
 
 type MetricView = 'energy' | 'money' | 'incidents';
-type HorizonView = '2y' | '1y';
+
+const TIMEFRAMES: TimeframeRange[] = ['1D', '1W', '1M', '1Y', 'MAX'];
 
 const AXIS_TICK = { fill: '#6b7280', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace' };
 
@@ -74,16 +76,18 @@ function HistoryTooltip({
   metric,
 }: {
   active?: boolean;
-  payload?: Array<{ payload?: MonthlyPortfolioPoint }>;
+  payload?: Array<{ payload?: PortfolioSeriesPoint }>;
   metric: MetricView;
 }) {
   const pt = active ? payload?.[0]?.payload : undefined;
   if (!pt) return null;
+  const formatEnergy = (val: number) =>
+    pt.energyUnit === 'MWh' ? `${fmt1(val)} MWh` : `${fmt(val)} kWh`;
 
   return (
     <div className="min-w-[190px] rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-[#111827] shadow-lg">
       <div className="mb-1.5 border-b border-slate-100 pb-1 font-mono text-[11px] font-semibold">
-        {pt.month}
+        {pt.label}
       </div>
       {metric === 'energy' && (
         <div className="space-y-1 font-mono text-[11px] tabular-nums">
@@ -91,19 +95,19 @@ function HistoryTooltip({
             <span className="flex items-center gap-1.5 text-[#6b7280]">
               <span className="h-2 w-2 rounded-full bg-[#f59e0b]" /> Generated
             </span>
-            <span className="font-semibold">{fmt1(pt.generatedMwh)} MWh</span>
+            <span className="font-semibold">{formatEnergy(pt.generated)}</span>
           </div>
           <div className="flex justify-between gap-4">
             <span className="flex items-center gap-1.5 text-[#6b7280]">
               <span className="h-2 w-2 rounded-full bg-[#10b981]" /> Saved
             </span>
-            <span className="font-semibold text-[#059669]">{fmt1(pt.savedMwh)} MWh</span>
+            <span className="font-semibold text-[#059669]">{formatEnergy(pt.saved)}</span>
           </div>
           <div className="flex justify-between gap-4">
             <span className="flex items-center gap-1.5 text-[#6b7280]">
               <span className="h-2 w-2 rounded-full bg-[#0d9488]" /> Sold
             </span>
-            <span className="font-semibold text-[#0d9488]">{fmt1(pt.soldMwh)} MWh</span>
+            <span className="font-semibold text-[#0d9488]">{formatEnergy(pt.sold)}</span>
           </div>
         </div>
       )}
@@ -146,17 +150,19 @@ export default function HqPage() {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
 
   const [metric, setMetric] = useState<MetricView>('energy');
-  const [horizon, setHorizon] = useState<HorizonView>('2y');
+  const [range, setRange] = useState<TimeframeRange>('MAX');
   const [exported, setExported] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
   const [demoStep, setDemoStep] = useState<number | null>(null);
 
   const analytics = useMemo(() => buildPortfolioAnalytics(data), [data]);
-  const { totals, byBuilding, exchangeLedger } = analytics;
-  const chartData = useMemo(
-    () => (horizon === '1y' ? analytics.monthly24.slice(-12) : analytics.monthly24),
-    [analytics.monthly24, horizon],
-  );
+  const { totals, exchangeLedger } = analytics;
+  const summary = analytics.summaryByRange[range];
+  const chartData = analytics.history[range];
+  const byBuilding = analytics.byBuildingByRange[range];
+  const energyUnit = summary.energyUnit;
+  const fmtEnergyVal = (val: number, unit: 'kWh' | 'MWh' = energyUnit) =>
+    unit === 'MWh' ? fmt1(val) : fmt(val);
 
   const handleExportReport = () => {
     const blob = new Blob([buildAnalyticsReportCsv(data)], { type: 'text/csv;charset=utf-8;' });
@@ -187,7 +193,7 @@ export default function HqPage() {
       navigate(`/switchboard${q}`);
     } else if (step === 5) {
       setMetric('money');
-      setHorizon('2y');
+      setRange('MAX');
     }
   };
 
@@ -223,29 +229,29 @@ export default function HqPage() {
       }
     >
       <div className="space-y-6">
-        {/* Section 1 — 4 Minimal Top KPI Cards */}
+        {/* Section 1 — 4 Minimal Top KPI Cards (synced to active timeframe) */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <KpiCard
-            label="Total Energy (2Y)"
-            badge={`${fmt(totals.generatedKwhToday)} kWh today`}
+            label={`Total Energy (${range})`}
+            badge={range === '1D' ? `${fmt(totals.generatedKwhToday)} kWh live` : `${fmt(totals.generatedKwhToday)} kWh today`}
             badgeClass="bg-amber-50 text-amber-700"
             value={
               <>
-                {fmt1(totals.twoYearGeneratedMwh)}
-                <span className="ml-1.5 text-sm font-normal text-[#6b7280]">MWh</span>
+                {fmtEnergyVal(summary.generated)}
+                <span className="ml-1.5 text-sm font-normal text-[#6b7280]">{energyUnit}</span>
               </>
             }
-            sub={`${fmt1(totals.twoYearSavedMwh)} MWh saved · ${fmt1(totals.twoYearSoldMwh)} MWh sold`}
+            sub={`${fmtEnergyVal(summary.saved)} ${energyUnit} saved · ${fmtEnergyVal(summary.sold)} ${energyUnit} sold`}
           />
           <KpiCard
-            label="Total Financial Value (2Y)"
+            label={`Total Financial Value (${range})`}
             badge={`+€${fmt(totals.netBenefitTodayEur)} today`}
             badgeClass="bg-emerald-50 text-emerald-700"
-            value={`€${fmt(totals.twoYearTotalValueEur)}`}
-            sub={`€${fmt(totals.twoYearMoneySavedEur)} saved · €${fmt(totals.twoYearMoneyGeneratedEur)} sold`}
+            value={`€${fmt(summary.totalValueEur)}`}
+            sub={`€${fmt(summary.moneySavedEur)} saved · €${fmt(summary.moneyGeneratedEur)} sold`}
           />
           <KpiCard
-            label="Total Incidents"
+            label={`Total Incidents (${range})`}
             badge={totals.activeIncidents === 0 ? 'All clear' : 'Attention'}
             badgeClass={totals.activeIncidents === 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}
             valueClass={totals.activeIncidents === 0 ? 'text-[#10b981]' : 'text-[#ef4444]'}
@@ -255,7 +261,7 @@ export default function HqPage() {
                 <span className="ml-1.5 text-sm font-normal text-[#6b7280]">active</span>
               </>
             }
-            sub={`${totals.twoYearIncidents} over 24M · ${totals.resolvedIncidents} resolved`}
+            sub={`${summary.incidents} in ${range} · ${summary.resolvedIncidents} resolved`}
           />
           <KpiCard
             label="Grid Feeder Load"
@@ -275,11 +281,16 @@ export default function HqPage() {
           />
         </section>
 
-        {/* Section 2 — 2-Year Historical Graph Card */}
+        {/* Section 2 — Performance Graph Card (1D | 1W | 1M | 1Y | MAX) */}
         <section className="card">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="section-title">2-Year Performance</h2>
+              <h2 className="section-title">
+                Portfolio Performance{' '}
+                <span className="ml-1 text-xs font-medium text-[#6b7280]">
+                  · {summary.periodLabel}
+                </span>
+              </h2>
               <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[#6b7280]">
                 {metric === 'energy' && (
                   <>
@@ -294,13 +305,13 @@ export default function HqPage() {
                     <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#0d9488]" /> Export Revenue</span>
                   </>
                 )}
-                {metric === 'incidents' && <span>Monthly feeder breaches and guardian escalations</span>}
+                {metric === 'incidents' && <span>Feeder breaches and guardian escalations across {summary.periodLabel}</span>}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Chart metric">
-                {([['energy', 'Energy (MWh)'], ['money', 'Money (€)'], ['incidents', 'Incidents']] as Array<[MetricView, string]>).map(([id, label]) => (
+                {([['energy', `Energy (${energyUnit})`], ['money', 'Money (€)'], ['incidents', 'Incidents']] as Array<[MetricView, string]>).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
@@ -315,19 +326,19 @@ export default function HqPage() {
                   </button>
                 ))}
               </div>
-              <div className="inline-flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Time horizon">
-                {([['2y', '2Y (24M)'], ['1y', '1Y (12M)']] as Array<[HorizonView, string]>).map(([id, label]) => (
+              <div className="inline-flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Timeframe range">
+                {TIMEFRAMES.map((id) => (
                   <button
                     key={id}
                     type="button"
                     role="tab"
-                    aria-selected={horizon === id}
+                    aria-selected={range === id}
                     className={`rounded-lg px-2.5 py-1 font-mono text-[11px] font-medium transition ${
-                      horizon === id ? 'bg-white font-semibold text-[#111827] shadow-sm' : 'text-[#6b7280] hover:text-[#111827]'
+                      range === id ? 'bg-white font-semibold text-[#111827] shadow-sm' : 'text-[#6b7280] hover:text-[#111827]'
                     }`}
-                    onClick={() => setHorizon(id)}
+                    onClick={() => setRange(id)}
                   >
-                    {label}
+                    {id}
                   </button>
                 ))}
               </div>
@@ -347,17 +358,17 @@ export default function HqPage() {
                     ))}
                   </defs>
                   <CartesianGrid stroke="#f1f5f9" vertical={false} />
-                  <XAxis dataKey="month" tick={AXIS_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} minTickGap={22} />
+                  <XAxis dataKey="label" tick={AXIS_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} minTickGap={20} />
                   <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} />
                   <Tooltip content={<HistoryTooltip metric="energy" />} />
-                  <Area type="monotone" dataKey="generatedMwh" stroke="#f59e0b" strokeWidth={2} fill={`url(#${uid}-gen)`} isAnimationActive={false} />
-                  <Area type="monotone" dataKey="savedMwh" stroke="#10b981" strokeWidth={2} fill={`url(#${uid}-sav)`} isAnimationActive={false} />
-                  <Area type="monotone" dataKey="soldMwh" stroke="#0d9488" strokeWidth={2} fill={`url(#${uid}-sold)`} isAnimationActive={false} />
+                  <Area type="monotone" dataKey="generated" stroke="#f59e0b" strokeWidth={2} fill={`url(#${uid}-gen)`} isAnimationActive={false} />
+                  <Area type="monotone" dataKey="saved" stroke="#10b981" strokeWidth={2} fill={`url(#${uid}-sav)`} isAnimationActive={false} />
+                  <Area type="monotone" dataKey="sold" stroke="#0d9488" strokeWidth={2} fill={`url(#${uid}-sold)`} isAnimationActive={false} />
                 </AreaChart>
               ) : metric === 'money' ? (
                 <BarChart data={chartData} margin={{ top: 8, right: 12, left: -8, bottom: 0 }} barGap={3}>
                   <CartesianGrid stroke="#f1f5f9" vertical={false} />
-                  <XAxis dataKey="month" tick={AXIS_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} minTickGap={22} />
+                  <XAxis dataKey="label" tick={AXIS_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} minTickGap={20} />
                   <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} tickFormatter={(v: number) => `€${v}`} />
                   <Tooltip cursor={{ fill: 'rgba(15, 23, 42, 0.04)' }} content={<HistoryTooltip metric="money" />} />
                   <Bar dataKey="moneySavedEur" fill="#10b981" radius={[4, 4, 0, 0]} isAnimationActive={false} />
@@ -366,12 +377,12 @@ export default function HqPage() {
               ) : (
                 <BarChart data={chartData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                   <CartesianGrid stroke="#f1f5f9" vertical={false} />
-                  <XAxis dataKey="month" tick={AXIS_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} minTickGap={22} />
+                  <XAxis dataKey="label" tick={AXIS_TICK} axisLine={{ stroke: '#e5e7eb' }} tickLine={false} minTickGap={20} />
                   <YAxis allowDecimals={false} tick={AXIS_TICK} axisLine={false} tickLine={false} />
                   <Tooltip cursor={{ fill: 'rgba(15, 23, 42, 0.04)' }} content={<HistoryTooltip metric="incidents" />} />
                   <Bar dataKey="incidents" radius={[4, 4, 0, 0]} isAnimationActive={false}>
                     {chartData.map((pt) => (
-                      <Cell key={pt.month} fill={pt.incidents > 2 ? '#ef4444' : '#f59e0b'} />
+                      <Cell key={pt.label} fill={pt.incidents > 2 ? '#ef4444' : '#f59e0b'} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -384,8 +395,8 @@ export default function HqPage() {
         <section className="grid gap-6 lg:grid-cols-12">
           <div className="card min-w-0 lg:col-span-7">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="section-title">By Building — Energy &amp; Value (Today)</h2>
-              <span className="font-mono text-[11px] text-[#6b7280]">5 buildings</span>
+              <h2 className="section-title">By Building — Energy &amp; Value ({range})</h2>
+              <span className="font-mono text-[11px] text-[#6b7280]">{summary.periodLabel}</span>
             </div>
             <div className="mt-4 overflow-x-auto">
               <table className="table">
@@ -401,6 +412,7 @@ export default function HqPage() {
                 <tbody>
                   {byBuilding.map((b: BuildingAnalyticsRow) => {
                     const dotColor = !b.online ? '#9ca3af' : b.breaching ? '#ef4444' : '#10b981';
+                    const bUnit = b.energyUnit;
                     return (
                       <tr key={b.id}>
                         <td className="whitespace-nowrap">
@@ -417,9 +429,15 @@ export default function HqPage() {
                             </div>
                           </div>
                         </td>
-                        <td className="tnum whitespace-nowrap text-right text-[#111827]">{fmt(b.generatedKwh)} kWh</td>
-                        <td className="tnum whitespace-nowrap text-right text-[#059669]">{fmt(b.savedKwh)} kWh</td>
-                        <td className="tnum whitespace-nowrap text-right text-[#0d9488]">{fmt(b.soldKwh)} kWh</td>
+                        <td className="tnum whitespace-nowrap text-right text-[#111827]">
+                          {fmtEnergyVal(b.generatedKwh, bUnit)} {bUnit}
+                        </td>
+                        <td className="tnum whitespace-nowrap text-right text-[#059669]">
+                          {fmtEnergyVal(b.savedKwh, bUnit)} {bUnit}
+                        </td>
+                        <td className="tnum whitespace-nowrap text-right text-[#0d9488]">
+                          {fmtEnergyVal(b.soldKwh, bUnit)} {bUnit}
+                        </td>
                         <td
                           className="whitespace-nowrap text-right"
                           title={`€${fmt(b.moneySavedEur)} saved · €${fmt(b.moneyGeneratedEur)} sold`}

@@ -6,7 +6,6 @@ import {
   BookOpen,
   ChevronDown,
   Clock,
-  ExternalLink,
   LayoutGrid,
   Map as MapIcon,
   Pause,
@@ -235,16 +234,13 @@ export function AppShell({
               ) : null}
             </div>
 
-            <a
-              href={`/map${roomQuery}`}
-              target="_blank"
-              rel="noopener noreferrer"
+            <Link
+              to={`/map${roomQuery}`}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium text-[#4b5563] no-underline transition hover:bg-[#f1f5f9] hover:text-[#111827] hover:no-underline"
             >
               <MapIcon className="h-3.5 w-3.5" />
               3D Map
-              <ExternalLink className="h-3 w-3 opacity-60" />
-            </a>
+            </Link>
           </nav>
 
           {/* Simulation & Room Controls Popover */}
