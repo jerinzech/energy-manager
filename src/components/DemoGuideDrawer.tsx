@@ -33,13 +33,13 @@ const STEPS: DemoStep[] = [
   {
     n: 1,
     time: '0:00–1:30',
-    title: 'Open the HQ 3D neighborhood',
+    title: 'Review Master Analytics & Switchboard',
     duration: '90 s',
-    goal: 'Show the five-site Grenoble campus, the 1,650 kW MV feeder and the matched control site.',
+    goal: 'Show 2-year portfolio energy & financial stats on /, then inspect /switchboard and /map.',
     actions: [
-      'Start on / and let the camera settle on the campus.',
-      'Point out AlpTech HQ, the Isère R&D lab, the Dauphiné cloud hall, the Vercors control site and the Chartreuse annex.',
-      'Read the feeder headroom and note that Vercors is deliberately AI-free.',
+      'Start on / (Master Analytics) to show 2-year energy generated, saved, sold, and incident trends.',
+      'Open /switchboard to inspect live agentic toggle recommendations and the right-side activity timeline.',
+      'Launch /map to show the 3D Grenoble neighborhood and Chartreuse Solar Farm.',
     ],
     talk: '“This is one distribution feeder. Every site is a real operational constraint, not a chart.”',
   },

@@ -1,0 +1,893 @@
+import type {
+  ActionPayload,
+  HqSiteSummary,
+  HqSnapshot,
+  SiteId,
+  SiteSnapshot,
+} from './types';
+import { DT, round1 } from './time';
+
+export interface MonthlyPortfolioPoint {
+  month: string;
+  yearIndex: 1 | 2;
+  generatedMwh: number;
+  savedMwh: number;
+  soldMwh: number;
+  moneySavedEur: number;
+  moneyGeneratedEur: number;
+  totalValueEur: number;
+  incidents: number;
+}
+
+export interface BuildingAnalyticsRow {
+  id: SiteId;
+  name: string;
+  shortName: string;
+  role: string;
+  online: boolean;
+  breaching: boolean;
+  sellToGrid: boolean;
+  generatedKwh: number;
+  savedKwh: number;
+  soldKwh: number;
+  boughtKwh: number;
+  moneySavedEur: number;
+  moneyGeneratedEur: number;
+  netValueEur: number;
+}
+
+export interface EnergyExchangeEntry {
+  id: string;
+  time: string;
+  siteId: SiteId;
+  siteName: string;
+  shortSiteName: string;
+  direction: 'Sold to' | 'Bought from';
+  counterparty: string;
+  kwh: number;
+  amountEur: number;
+}
+
+export interface PortfolioAnalytics {
+  totals: {
+    generatedKwhToday: number;
+    savedKwhToday: number;
+    soldKwhToday: number;
+    boughtKwhToday: number;
+    moneySavedTodayEur: number;
+    moneyGeneratedTodayEur: number;
+    netBenefitTodayEur: number;
+    twoYearGeneratedMwh: number;
+    twoYearSavedMwh: number;
+    twoYearSoldMwh: number;
+    twoYearMoneySavedEur: number;
+    twoYearMoneyGeneratedEur: number;
+    twoYearTotalValueEur: number;
+    activeIncidents: number;
+    twoYearIncidents: number;
+    resolvedIncidents: number;
+  };
+  monthly24: MonthlyPortfolioPoint[];
+  byBuilding: BuildingAnalyticsRow[];
+  exchangeLedger: EnergyExchangeEntry[];
+}
+
+export interface ToggleSuggestion {
+  actionNeeded: boolean;
+  tone: 'urgent' | 'opportunity' | 'nominal';
+  agent: string;
+  text: string;
+  applyLabel?: string;
+  applyAction?: ActionPayload;
+}
+
+export interface SwitchboardSuggestions {
+  server: ToggleSuggestion;
+  autoRouting: ToggleSuggestion;
+  sites: Record<
+    SiteId,
+    {
+      power: ToggleSuggestion;
+      ai: ToggleSuggestion;
+      sell: ToggleSuggestion;
+    }
+  >;
+}
+
+export interface FacilityAlert {
+  id: string;
+  severity: 'critical' | 'warning';
+  title: string;
+  description: string;
+  excessKw: number;
+  actionLabel: string;
+  actionPayload: ActionPayload;
+}
+
+export interface SavingsPoint {
+  label: string;
+  savedKwh: number;
+  generatedKwh: number;
+  soldKwh: number;
+}
+
+export interface FloorPowerStat {
+  id: string;
+  label: string;
+  detail: string;
+  kw: number;
+  sharePct: number;
+  limitKw: number;
+  status: 'nominal' | 'high' | 'breach' | 'generating';
+}
+
+export interface ParkingTerminal {
+  terminalId: string;
+  chargerId: string;
+  floor: 'P1' | 'P2';
+  bayIndex: number;
+  status: 'charging' | 'scheduled' | 'urgent' | 'idle' | 'offline';
+  currentKw: number;
+  maxKw: number;
+  vehicleId: string | null;
+  socPct: number | null;
+  targetSocPct: number | null;
+  departure: string | null;
+  windowLabel: string | null;
+  explanation: string | null;
+}
+
+export interface FacilityTelemetry {
+  savedKwhToday: number;
+  alerts: FacilityAlert[];
+  savingsHistory: {
+    '1D': SavingsPoint[];
+    '1W': SavingsPoint[];
+    '1M': SavingsPoint[];
+  };
+  monetisation: {
+    boughtKwh: number;
+    boughtCostEur: number;
+    avgImportRateEur: number;
+    soldKwh: number;
+    soldRevenueEur: number;
+    exportRateEur: number;
+    peakDemandSavedEur: number;
+    arbitrageSavedEur: number;
+    netPositionEur: number;
+  };
+  generation: {
+    capacityKwPeak: number;
+    currentKw: number;
+    dailyYieldKwh: number;
+    selfConsumedKwh: number;
+    exportedKwh: number;
+    selfConsumptionPct: number;
+    efficiencyPct: number;
+    panelCount: number;
+    status: 'Active' | 'Low Irradiance' | 'Standby' | 'Offline';
+  };
+  floors: FloorPowerStat[];
+  terminals: ParkingTerminal[];
+}
+
+const SHORT_SITE_NAMES: Record<SiteId, string> = {
+  'alptech-hq': 'AlpTech HQ',
+  'isere-rd': 'Isère R&D',
+  'dauphine-cloud': 'Dauphiné Cloud',
+  'vercors-control': 'Vercors Ctrl',
+  'chartreuse-annex': 'Chartreuse',
+};
+
+const MONTHS_24: Array<{ label: string; yearIndex: 1 | 2; sunFactor: number; loadFactor: number }> = [
+  { label: 'Dec 24', yearIndex: 1, sunFactor: 0.48, loadFactor: 1.16 },
+  { label: 'Jan 25', yearIndex: 1, sunFactor: 0.52, loadFactor: 1.18 },
+  { label: 'Feb 25', yearIndex: 1, sunFactor: 0.66, loadFactor: 1.12 },
+  { label: 'Mar 25', yearIndex: 1, sunFactor: 0.84, loadFactor: 1.02 },
+  { label: 'Apr 25', yearIndex: 1, sunFactor: 0.98, loadFactor: 0.94 },
+  { label: 'May 25', yearIndex: 1, sunFactor: 1.14, loadFactor: 0.9 },
+  { label: 'Jun 25', yearIndex: 1, sunFactor: 1.26, loadFactor: 0.95 },
+  { label: 'Jul 25', yearIndex: 1, sunFactor: 1.32, loadFactor: 0.98 },
+  { label: 'Aug 25', yearIndex: 1, sunFactor: 1.22, loadFactor: 0.88 },
+  { label: 'Sep 25', yearIndex: 1, sunFactor: 0.98, loadFactor: 0.96 },
+  { label: 'Oct 25', yearIndex: 1, sunFactor: 0.74, loadFactor: 1.04 },
+  { label: 'Nov 25', yearIndex: 1, sunFactor: 0.55, loadFactor: 1.12 },
+  { label: 'Dec 25', yearIndex: 2, sunFactor: 0.5, loadFactor: 1.15 },
+  { label: 'Jan 26', yearIndex: 2, sunFactor: 0.55, loadFactor: 1.17 },
+  { label: 'Feb 26', yearIndex: 2, sunFactor: 0.69, loadFactor: 1.1 },
+  { label: 'Mar 26', yearIndex: 2, sunFactor: 0.88, loadFactor: 1.0 },
+  { label: 'Apr 26', yearIndex: 2, sunFactor: 1.04, loadFactor: 0.93 },
+  { label: 'May 26', yearIndex: 2, sunFactor: 1.18, loadFactor: 0.89 },
+  { label: 'Jun 26', yearIndex: 2, sunFactor: 1.3, loadFactor: 0.94 },
+  { label: 'Jul 26', yearIndex: 2, sunFactor: 1.36, loadFactor: 0.97 },
+  { label: 'Aug 26', yearIndex: 2, sunFactor: 1.25, loadFactor: 0.87 },
+  { label: 'Sep 26', yearIndex: 2, sunFactor: 1.02, loadFactor: 0.95 },
+  { label: 'Oct 26', yearIndex: 2, sunFactor: 0.78, loadFactor: 1.03 },
+  { label: 'Nov 26', yearIndex: 2, sunFactor: 0.58, loadFactor: 1.1 },
+];
+
+function estimateSiteDailyRow(site: HqSiteSummary, serverOnline: boolean): BuildingAnalyticsRow {
+  const effectiveOn = site.online && serverOnline;
+  const generatedKwh = effectiveOn ? Math.round(site.solarKwh) : 0;
+  const peakCutKw = Math.max(0, site.baselinePeakKw - site.peakKw);
+  const savedKwh = effectiveOn
+    ? Math.round(peakCutKw * 2.4 + (site.optimized ? site.solarKwh * (site.solarSelfPct / 100) * 0.55 : 14))
+    : 0;
+  const soldKwh =
+    effectiveOn && site.sellToGrid
+      ? Math.max(12, Math.round(site.dailyExportRevenueEur / 0.18))
+      : Math.round(generatedKwh * Math.max(0, 1 - site.solarSelfPct / 100) * 0.45);
+  const boughtKwh = effectiveOn
+    ? Math.max(80, Math.round(site.currentKw * 9.5 - generatedKwh * (site.solarSelfPct / 100)))
+    : 0;
+  const moneyGeneratedEur = effectiveOn
+    ? round1(site.sellToGrid ? site.dailyExportRevenueEur : soldKwh * 0.14)
+    : 0;
+  const moneySavedEur = effectiveOn
+    ? round1(Math.max(0, site.dailySavingEur - (site.sellToGrid ? site.dailyExportRevenueEur : 0)))
+    : 0;
+
+  return {
+    id: site.id,
+    name: site.name,
+    shortName: SHORT_SITE_NAMES[site.id] ?? site.name.split(' ')[0],
+    role: site.role,
+    online: effectiveOn,
+    breaching: effectiveOn && (site.breaching || site.currentKw > site.capKw),
+    sellToGrid: effectiveOn && site.sellToGrid,
+    generatedKwh,
+    savedKwh,
+    soldKwh,
+    boughtKwh,
+    moneySavedEur,
+    moneyGeneratedEur,
+    netValueEur: round1(moneySavedEur + moneyGeneratedEur),
+  };
+}
+
+/**
+ * GDPR-safe portfolio analytics for the Master Analytics / HQ homepage (`/`).
+ * Contains zero vehicle IDs or session-level allocations.
+ */
+export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
+  const byBuilding = hq.sites.map((site) => estimateSiteDailyRow(site, hq.serverOnline));
+
+  const generatedKwhToday = byBuilding.reduce((s, b) => s + b.generatedKwh, 0);
+  const savedKwhToday = byBuilding.reduce((s, b) => s + b.savedKwh, 0);
+  const soldKwhToday = byBuilding.reduce((s, b) => s + b.soldKwh, 0);
+  const boughtKwhToday = byBuilding.reduce((s, b) => s + b.boughtKwh, 0);
+  const moneySavedTodayEur = round1(byBuilding.reduce((s, b) => s + b.moneySavedEur, 0));
+  const moneyGeneratedTodayEur = round1(byBuilding.reduce((s, b) => s + b.moneyGeneratedEur, 0));
+  const netBenefitTodayEur = round1(moneySavedTodayEur + moneyGeneratedTodayEur);
+
+  const optimizedRatio =
+    hq.sites.filter((s) => s.online && s.optimized && s.aiEnabled).length /
+    Math.max(1, hq.sites.length);
+  const exportCount = hq.sites.filter((s) => s.online && s.sellToGrid).length;
+
+  const baseDailyGen = Math.max(420, generatedKwhToday || 760);
+  const baseDailySave = Math.max(180, savedKwhToday || 340);
+  const baseDailySold = Math.max(95, soldKwhToday || 160 + exportCount * 65);
+
+  const monthly24: MonthlyPortfolioPoint[] = MONTHS_24.map((m, idx) => {
+    const maturity = m.yearIndex === 2 ? 1.18 : 0.88 + idx * 0.015;
+    const aiBoost = 0.82 + optimizedRatio * 0.36;
+    const generatedMwh = round1(((baseDailyGen * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.12 : 1)) / 1000));
+    const savedMwh = round1(((baseDailySave * 30 * m.loadFactor * maturity * aiBoost) / 1000));
+    const soldMwh = round1(
+      ((baseDailySold * 30 * m.sunFactor * (m.yearIndex === 2 ? 1.24 : 0.92)) / 1000),
+    );
+    const moneySavedEur = Math.round(savedMwh * 235);
+    const moneyGeneratedEur = Math.round(soldMwh * 180);
+    const baseIncidents = m.yearIndex === 1 ? Math.round(5.5 * m.loadFactor) : Math.round(2.1 * m.loadFactor);
+    const incidents = Math.max(
+      0,
+      baseIncidents - (hq.agenticRouting ? 1 : 0) + (hq.scenario === 'unexpected' && idx === 23 ? 2 : 0),
+    );
+
+    return {
+      month: m.label,
+      yearIndex: m.yearIndex,
+      generatedMwh,
+      savedMwh,
+      soldMwh,
+      moneySavedEur,
+      moneyGeneratedEur,
+      totalValueEur: moneySavedEur + moneyGeneratedEur,
+      incidents,
+    };
+  });
+
+  const twoYearGeneratedMwh = round1(monthly24.reduce((s, m) => s + m.generatedMwh, 0));
+  const twoYearSavedMwh = round1(monthly24.reduce((s, m) => s + m.savedMwh, 0));
+  const twoYearSoldMwh = round1(monthly24.reduce((s, m) => s + m.soldMwh, 0));
+  const twoYearMoneySavedEur = monthly24.reduce((s, m) => s + m.moneySavedEur, 0);
+  const twoYearMoneyGeneratedEur = monthly24.reduce((s, m) => s + m.moneyGeneratedEur, 0);
+  const twoYearIncidents = monthly24.reduce((s, m) => s + m.incidents, 0);
+
+  const activeBreaches = byBuilding.filter((b) => b.breaching).length;
+  const guardianAlerts = hq.agentFeed.filter((n) => !n.acknowledged && n.severity === 'guardian').length;
+  const activeIncidents = activeBreaches + guardianAlerts;
+  const resolvedIncidents = Math.max(0, twoYearIncidents - activeIncidents);
+
+  const exchangeTemplates: Array<{
+    offsetMin: number;
+    siteId: SiteId;
+    direction: 'Sold to' | 'Bought from';
+    counterparty: string;
+    kwhBase: number;
+    rate: number;
+  }> = [
+    { offsetMin: -8, siteId: 'alptech-hq', direction: 'Sold to', counterparty: "Enedis Presqu'île MV Grid", kwhBase: 44, rate: 0.18 },
+    { offsetMin: -19, siteId: 'dauphine-cloud', direction: 'Sold to', counterparty: 'Grenoble District Feeder', kwhBase: 52, rate: 0.18 },
+    { offsetMin: -34, siteId: 'vercors-control', direction: 'Bought from', counterparty: 'EDF Spot Peak Pool', kwhBase: 68, rate: 0.24 },
+    { offsetMin: -52, siteId: 'isere-rd', direction: 'Sold to', counterparty: 'Dauphiné Peer Microgrid', kwhBase: 31, rate: 0.19 },
+    { offsetMin: -75, siteId: 'chartreuse-annex', direction: 'Sold to', counterparty: "Enedis Presqu'île MV Grid", kwhBase: 27, rate: 0.18 },
+    { offsetMin: -96, siteId: 'dauphine-cloud', direction: 'Bought from', counterparty: 'Chartreuse Solar Trunk', kwhBase: 85, rate: 0.15 },
+    { offsetMin: -125, siteId: 'alptech-hq', direction: 'Bought from', counterparty: 'EDF Off-Peak Contract', kwhBase: 62, rate: 0.16 },
+    { offsetMin: -155, siteId: 'isere-rd', direction: 'Sold to', counterparty: "Enedis Presqu'île MV Grid", kwhBase: 36, rate: 0.18 },
+    { offsetMin: -190, siteId: 'vercors-control', direction: 'Bought from', counterparty: 'EDF Day-Ahead Tariff', kwhBase: 74, rate: 0.22 },
+    { offsetMin: -230, siteId: 'chartreuse-annex', direction: 'Bought from', counterparty: 'EDF Off-Peak Contract', kwhBase: 39, rate: 0.16 },
+  ];
+
+  const baseClockMin = 6 * 60 + hq.clock.slot * 15;
+  const exchangeLedger: EnergyExchangeEntry[] = exchangeTemplates.map((tpl, idx) => {
+    const siteRow = byBuilding.find((b) => b.id === tpl.siteId);
+    const boost =
+      tpl.direction === 'Sold to' && siteRow?.sellToGrid ? 1.35 : 1.0;
+    const kwh = Math.max(8, Math.round(tpl.kwhBase * boost));
+    const amountEur = round1(kwh * tpl.rate);
+    const mins = ((baseClockMin + tpl.offsetMin) % 1440 + 1440) % 1440;
+    const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+    const mm = String(mins % 60).padStart(2, '0');
+
+    return {
+      id: `tx-${idx + 1}`,
+      time: `${hh}:${mm}`,
+      siteId: tpl.siteId,
+      siteName: siteRow?.name ?? tpl.siteId,
+      shortSiteName: SHORT_SITE_NAMES[tpl.siteId] ?? tpl.siteId,
+      direction: tpl.direction,
+      counterparty: tpl.counterparty,
+      kwh,
+      amountEur,
+    };
+  });
+
+  return {
+    totals: {
+      generatedKwhToday,
+      savedKwhToday,
+      soldKwhToday,
+      boughtKwhToday,
+      moneySavedTodayEur,
+      moneyGeneratedTodayEur,
+      netBenefitTodayEur,
+      twoYearGeneratedMwh,
+      twoYearSavedMwh,
+      twoYearSoldMwh,
+      twoYearMoneySavedEur,
+      twoYearMoneyGeneratedEur,
+      twoYearTotalValueEur: twoYearMoneySavedEur + twoYearMoneyGeneratedEur,
+      activeIncidents,
+      twoYearIncidents,
+      resolvedIncidents,
+    },
+    monthly24,
+    byBuilding,
+    exchangeLedger,
+  };
+}
+
+/** Builds a GDPR-clean CSV export covering 2-year, per-building, and ledger stats. */
+export function buildAnalyticsReportCsv(hq: HqSnapshot): string {
+  const analytics = buildPortfolioAnalytics(hq);
+  const lines: string[] = [];
+
+  lines.push('Grid-Sense Master Energy & Financial Report (GDPR Anonymised)');
+  lines.push(`Room,${hq.room},Scenario,${hq.scenario},Clock,${hq.clock.time}`);
+  lines.push('');
+
+  lines.push('PORTFOLIO SUMMARY');
+  lines.push('Metric,Today,2-Year (24M)');
+  lines.push(`Energy Generated,${analytics.totals.generatedKwhToday} kWh,${analytics.totals.twoYearGeneratedMwh} MWh`);
+  lines.push(`Energy Saved,${analytics.totals.savedKwhToday} kWh,${analytics.totals.twoYearSavedMwh} MWh`);
+  lines.push(`Energy Sold,${analytics.totals.soldKwhToday} kWh,${analytics.totals.twoYearSoldMwh} MWh`);
+  lines.push(`Money Saved,EUR ${analytics.totals.moneySavedTodayEur},EUR ${analytics.totals.twoYearMoneySavedEur}`);
+  lines.push(`Money Generated (Sold),EUR ${analytics.totals.moneyGeneratedTodayEur},EUR ${analytics.totals.twoYearMoneyGeneratedEur}`);
+  lines.push(`Incidents,${analytics.totals.activeIncidents} active,${analytics.totals.twoYearIncidents} total (${analytics.totals.resolvedIncidents} resolved)`);
+  lines.push('');
+
+  lines.push('BY BUILDING (DAILY)');
+  lines.push('Building,Status,Generated (kWh),Saved (kWh),Sold (kWh),Bought (kWh),Money Saved (EUR),Money Sold (EUR),Net Value (EUR)');
+  for (const b of analytics.byBuilding) {
+    lines.push(
+      `"${b.name}",${!b.online ? 'Offline' : b.breaching ? 'Over Limit' : 'Nominal'},${b.generatedKwh},${b.savedKwh},${b.soldKwh},${b.boughtKwh},${b.moneySavedEur},${b.moneyGeneratedEur},${b.netValueEur}`,
+    );
+  }
+  lines.push('');
+
+  lines.push('24-MONTH HISTORICAL SERIES');
+  lines.push('Month,Generated (MWh),Saved (MWh),Sold (MWh),Money Saved (EUR),Money Generated (EUR),Incidents');
+  for (const m of analytics.monthly24) {
+    lines.push(
+      `${m.month},${m.generatedMwh},${m.savedMwh},${m.soldMwh},${m.moneySavedEur},${m.moneyGeneratedEur},${m.incidents}`,
+    );
+  }
+  lines.push('');
+
+  lines.push('ENERGY EXCHANGE LEDGER');
+  lines.push('Time,Building,Direction,Counterparty,Energy (kWh),Amount (EUR)');
+  for (const tx of analytics.exchangeLedger) {
+    lines.push(
+      `${tx.time},"${tx.siteName}",${tx.direction},"${tx.counterparty}",${tx.kwh},${tx.amountEur}`,
+    );
+  }
+
+  return lines.join('\n');
+}
+
+/** Data-driven Agentic Suggestions for every toggle on `/switchboard`. */
+export function getSwitchboardSuggestions(hq: HqSnapshot): SwitchboardSuggestions {
+  const breachingSites = hq.sites.filter((s) => s.online && (s.breaching || s.currentKw > s.capKw));
+
+  const server: ToggleSuggestion = !hq.serverOnline
+    ? {
+        actionNeeded: true,
+        tone: 'urgent',
+        agent: 'Guardian Agent',
+        text: 'Telemetry paused in standby — bring Data Server online to resume cap protection.',
+        applyLabel: 'Turn On',
+        applyAction: { type: 'SET_SERVER_ONLINE', enabled: true },
+      }
+    : {
+        actionNeeded: false,
+        tone: 'nominal',
+        agent: 'Guardian Agent',
+        text: `Streaming live across ${hq.sites.filter((s) => s.online).length}/${hq.sites.length} buildings — keep online.`,
+      };
+
+  const autoRouting: ToggleSuggestion = !hq.agenticRouting
+    ? {
+        actionNeeded: true,
+        tone: breachingSites.length > 0 ? 'urgent' : 'opportunity',
+        agent: 'Grid Routing Agent',
+        text:
+          breachingSites.length > 0
+            ? `${breachingSites.length} building(s) over cap — enable Auto Routing to rebalance load.`
+            : 'Enable Auto Routing so midday solar & spike shifts happen automatically.',
+        applyLabel: 'Enable Agents',
+        applyAction: { type: 'SET_AGENTIC_ROUTING', enabled: true },
+      }
+    : breachingSites.length > 0
+      ? {
+          actionNeeded: true,
+          tone: 'urgent',
+          agent: 'Grid Routing Agent',
+          text: `${breachingSites[0].name} is over cap — run an immediate routing cycle.`,
+          applyLabel: 'Run Cycle',
+          applyAction: { type: 'RUN_AGENT_CYCLE' },
+        }
+      : {
+          actionNeeded: false,
+          tone: 'nominal',
+          agent: 'Grid Routing Agent',
+          text: `Autonomous routing active · ${Math.round(hq.substation.headroomKw)} kW feeder headroom.`,
+        };
+
+  const sites = {} as SwitchboardSuggestions['sites'];
+
+  for (const site of hq.sites) {
+    const effectiveOn = site.online && hq.serverOnline;
+    const peakCut = Math.max(0, Math.round(site.baselinePeakKw - site.optimizedPeakKw));
+    const estExportEur = Math.max(18, Math.round(site.solarKwh * 0.14 + site.evsConnected * 1.1));
+
+    const power: ToggleSuggestion = !site.online
+      ? {
+          actionNeeded: true,
+          tone: 'opportunity',
+          agent: 'Guardian Agent',
+          text: `Building isolated (0 kW) — re-energize to restore ${site.totalBays} EV bays.`,
+          applyLabel: 'Energize',
+          applyAction: { type: 'SITE_SET_ONLINE', siteId: site.id, enabled: true },
+        }
+      : site.breaching || site.currentKw > site.capKw
+        ? {
+            actionNeeded: false,
+            tone: 'urgent',
+            agent: 'Guardian Agent',
+            text: `Over ${site.capKw} kW cap — keep power ON and use AI optimization instead of isolating.`,
+          }
+        : {
+            actionNeeded: false,
+            tone: 'nominal',
+            agent: 'Guardian Agent',
+            text: `Nominal draw (${Math.round((site.currentKw / Math.max(1, site.capKw)) * 100)}% of ${site.capKw} kW limit).`,
+          };
+
+    const ai: ToggleSuggestion = !effectiveOn
+      ? {
+          actionNeeded: false,
+          tone: 'nominal',
+          agent: 'Grid Routing Agent',
+          text: 'Energize building supply first to run AI load shifting.',
+        }
+      : !site.aiEnabled
+        ? {
+            actionNeeded: true,
+            tone: site.breaching ? 'urgent' : 'opportunity',
+            agent: 'Grid Routing Agent',
+            text: `AI disabled — turn ON to shave ~${Math.max(24, peakCut)} kW peak load.`,
+            applyLabel: 'Enable AI',
+            applyAction: { type: 'SITE_TOGGLE_AI', siteId: site.id, enabled: true },
+          }
+        : !site.optimized
+          ? {
+              actionNeeded: true,
+              tone: site.breaching ? 'urgent' : 'opportunity',
+              agent: 'Grid Routing Agent',
+              text: `Uncoordinated baseline active — optimize now to cut ${Math.max(18, peakCut)} kW peak.`,
+              applyLabel: 'Optimize',
+              applyAction: { type: 'SITE_OPTIMIZE', siteId: site.id },
+            }
+          : site.unreadNotifications > 0
+            ? {
+                actionNeeded: true,
+                tone: 'opportunity',
+                agent: 'Guardian Agent',
+                text: `${site.unreadNotifications} agent plan shift waiting for manager approval.`,
+                applyLabel: 'Approve',
+                applyAction: { type: 'SITE_APPROVE', siteId: site.id },
+              }
+            : {
+                actionNeeded: false,
+                tone: 'nominal',
+                agent: 'Grid Routing Agent',
+                text: `Optimized (−${Math.round(site.peakReductionPct)}% peak · ${Math.round(site.readyPct)}% EVs ready).`,
+              };
+
+    const sell: ToggleSuggestion = !effectiveOn
+      ? {
+          actionNeeded: false,
+          tone: 'nominal',
+          agent: 'Solar Arbitrage Agent',
+          text: 'Grid export unavailable while building supply is isolated.',
+        }
+      : site.failSafe
+        ? {
+            actionNeeded: false,
+            tone: 'nominal',
+            agent: 'Guardian Agent',
+            text: 'Export locked while 3.7 kW safe mode is active.',
+          }
+        : site.breaching && site.sellToGrid
+          ? {
+              actionNeeded: true,
+              tone: 'urgent',
+              agent: 'Guardian Agent',
+              text: 'Building over cap — pause grid export to prioritize local demand.',
+              applyLabel: 'Pause Export',
+              applyAction: { type: 'SITE_SET_SELL_TO_GRID', siteId: site.id, enabled: false },
+            }
+          : !site.sellToGrid && !site.breaching && site.solarKwh >= 100
+            ? {
+                actionNeeded: true,
+                tone: 'opportunity',
+                agent: 'Solar Arbitrage Agent',
+                text: `Surplus PV + V2G available — enable Sell to Grid for ~+€${estExportEur}/day.`,
+                applyLabel: 'Sell Surplus',
+                applyAction: { type: 'SITE_SET_SELL_TO_GRID', siteId: site.id, enabled: true },
+              }
+            : site.sellToGrid
+              ? {
+                  actionNeeded: false,
+                  tone: 'nominal',
+                  agent: 'Solar Arbitrage Agent',
+                  text: `Exporting +${Math.round(site.currentExportKw)} kW (+€${Math.round(site.dailyExportRevenueEur)}/day).`,
+                }
+              : {
+                  actionNeeded: false,
+                  tone: 'nominal',
+                  agent: 'Solar Arbitrage Agent',
+                  text: 'Local load absorbing rooftop PV — export optional.',
+                };
+
+    sites[site.id] = { power, ai, sell };
+  }
+
+  return { server, autoRouting, sites };
+}
+
+/** Per-building telemetry for the Facility Manager console (`/sites/:siteId`). */
+export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
+  const { site, sim, state, clock, scenario, serverOnline } = snap;
+  const energized = state.online && serverOnline;
+  const targetPeak = Math.min(site.capKw, state.maxSiteKw || site.capKw);
+
+  // 1. Overconsumption & Abnormal Power Alerts
+  const alerts: FacilityAlert[] = [];
+  if (energized && (sim.current.gridKw > targetPeak || sim.peakKw > targetPeak)) {
+    const excessKw = Math.max(
+      1,
+      Math.round(Math.max(sim.current.gridKw, sim.peakKw) - targetPeak),
+    );
+    alerts.push({
+      id: 'overconsumption-cap',
+      severity: 'critical',
+      title: `Overconsumption Alert · +${excessKw} kW above ${targetPeak} kW ceiling`,
+      description: !state.aiEnabled
+        ? 'AI load shifting is disabled on this building while EV + HVAC demand exceeds the limit.'
+        : !state.optimized
+          ? 'Uncoordinated EV sessions are stacking onto midday building load.'
+          : 'Demand ceiling exceeded under severe load; engage 3.7 kW Safe Mode or approve reroute.',
+      excessKw,
+      actionLabel: !state.aiEnabled
+        ? 'Enable AI'
+        : !state.optimized
+          ? 'Optimize Load'
+          : 'Engage Safe Mode',
+      actionPayload: !state.aiEnabled
+        ? { type: 'SITE_TOGGLE_AI', siteId: site.id, enabled: true }
+        : !state.optimized
+          ? { type: 'SITE_OPTIMIZE', siteId: site.id }
+          : { type: 'SITE_FAILSAFE', siteId: site.id, enabled: true },
+    });
+  } else if (energized && scenario === 'unexpected') {
+    alerts.push({
+      id: 'abnormal-surge',
+      severity: 'warning',
+      title: 'Abnormal Power Usage Detected · +95 kW Midday Building Spike',
+      description:
+        'Unscheduled compute/HVAC surge detected between 11:00 and 13:00. Throttling flexible EV bays protects the feeder.',
+      excessKw: 95,
+      actionLabel: state.optimized ? 'Re-Run Agent' : 'Optimize Now',
+      actionPayload: state.optimized
+        ? { type: 'RUN_AGENT_CYCLE', siteId: site.id }
+        : { type: 'SITE_OPTIMIZE', siteId: site.id },
+    });
+  }
+
+  // 2. Energy Saved 1D / 1W / 1M Series
+  const dayBuckets: SavingsPoint[] = [];
+  for (let h = 0; h < 14; h += 1) {
+    const startSlot = h * 4;
+    let savedSum = 0;
+    let genSum = 0;
+    let soldSum = 0;
+    for (let k = startSlot; k < Math.min(sim.slots.length, startSlot + 4); k += 1) {
+      const diff = Math.max(0, sim.baselineGrid[k] - sim.grid[k]);
+      savedSum += diff * DT;
+      genSum += sim.solar[k] * DT;
+      soldSum += sim.exportKw[k] * DT;
+    }
+    dayBuckets.push({
+      label: `${String(6 + h).padStart(2, '0')}:00`,
+      savedKwh: round1(savedSum + (state.optimized ? 2.4 : 0.4)),
+      generatedKwh: round1(genSum),
+      soldKwh: round1(soldSum),
+    });
+  }
+
+  const savedKwhToday = Math.max(
+    12,
+    Math.round(dayBuckets.reduce((s, b) => s + b.savedKwh, 0)),
+  );
+
+  const weekDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const weekSeries: SavingsPoint[] = weekDays.map((label, idx) => {
+    const wFactor = idx >= 5 ? 0.52 : 0.88 + ((idx * 13 + site.seed) % 28) / 100;
+    return {
+      label,
+      savedKwh: Math.round(savedKwhToday * wFactor),
+      generatedKwh: Math.round(sim.solarKwh * (0.82 + ((idx * 17) % 35) / 100)),
+      soldKwh: Math.round(
+        (state.sellToGrid ? sim.dailyExportKwh : sim.solarKwh * 0.22) * wFactor,
+      ),
+    };
+  });
+
+  const monthSeries: SavingsPoint[] = snap.pilot30Day.map((d, idx) => {
+    const mFactor = 0.78 + ((idx * 19 + site.seed) % 42) / 100;
+    return {
+      label: d.label,
+      savedKwh: Math.max(8, Math.round(savedKwhToday * mFactor)),
+      generatedKwh: Math.round(sim.solarKwh * (d.type === 'Cloudy' ? 0.48 : 1.04) * (0.9 + (idx % 5) * 0.04)),
+      soldKwh: Math.round(
+        (state.sellToGrid ? sim.dailyExportKwh : sim.solarKwh * 0.2) * mFactor,
+      ),
+    };
+  });
+
+  // 3. Monetisation of Bought vs Sold Energy
+  const boughtKwh = energized ? Math.round(sim.grid.reduce((s, v) => s + v * DT, 0)) : 0;
+  const avgImportRateEur = state.optimized ? 0.19 : 0.23;
+  const boughtCostEur = round1(boughtKwh * avgImportRateEur);
+  const soldKwh = energized ? Math.round(sim.dailyExportKwh) : 0;
+  const exportRateEur = 0.18;
+  const soldRevenueEur = energized ? round1(sim.dailyExportRevenueEur) : 0;
+  const peakDemandSavedEur = energized ? round1(sim.economics.peakSavingEur) : 0;
+  const arbitrageSavedEur = energized ? round1(sim.economics.energySavingEur) : 0;
+  const netPositionEur = round1(
+    soldRevenueEur + peakDemandSavedEur + arbitrageSavedEur - boughtCostEur * 0.15,
+  );
+
+  // 4. Rooftop Energy Generation System
+  const capacityKwPeak = Math.round(site.solarKwh * 0.24);
+  const exportedKwh = Math.min(sim.solarKwh, soldKwh);
+  const selfConsumedKwh = Math.max(0, Math.round(sim.solarKwh * (sim.solarSelfPct / 100)));
+  const panelCount = Math.max(48, Math.round(capacityKwPeak * 2.5));
+  const generationStatus: FacilityTelemetry['generation']['status'] = !energized
+    ? 'Offline'
+    : sim.current.solarKw <= 1
+      ? 'Standby'
+      : scenario === 'cloudy'
+        ? 'Low Irradiance'
+        : 'Active';
+
+  // 5. Individual Floor Power Requirements & Stats
+  const bldgKw = sim.current.buildingKw;
+  const evKw = sim.current.evKw;
+  const solarKw = sim.current.solarKw;
+  const isDataHeavy = site.id === 'dauphine-cloud' || site.id === 'isere-rd';
+  const l3Kw = round1(bldgKw * (isDataHeavy ? 0.54 : 0.42));
+  const l2Kw = round1(bldgKw * (isDataHeavy ? 0.3 : 0.4));
+  const l1Kw = round1(Math.max(0, bldgKw - l3Kw - l2Kw));
+  const grossDemand = Math.max(1, bldgKw + evKw);
+
+  const l3Limit = Math.round(site.capKw * 0.48);
+  const l2Limit = Math.round(site.capKw * 0.36);
+  const l1Limit = Math.round(site.capKw * 0.22);
+  const evLimit = Math.round(site.capKw * 0.55);
+
+  const floors: FloorPowerStat[] = [
+    {
+      id: 'roof-pv',
+      label: 'Rooftop Solar Deck',
+      detail: `${panelCount} monocrystalline modules · Inverter 98.4%`,
+      kw: -solarKw,
+      sharePct: Math.min(100, Math.round((solarKw / grossDemand) * 100)),
+      limitKw: capacityKwPeak,
+      status: 'generating',
+    },
+    {
+      id: 'level-3',
+      label: isDataHeavy ? 'Floor 3 · Cloud Racks & Chillers' : 'Floor 3 · Server Room & HVAC',
+      detail: scenario === 'unexpected' ? 'Elevated thermal & compute surge' : 'Primary cooling & IT core',
+      kw: l3Kw,
+      sharePct: Math.round((l3Kw / grossDemand) * 100),
+      limitKw: l3Limit,
+      status: l3Kw > l3Limit ? 'breach' : scenario === 'unexpected' ? 'high' : 'nominal',
+    },
+    {
+      id: 'level-2',
+      label: 'Floor 2 · R&D Labs & Workspaces',
+      detail: 'Bench equipment, lighting & ventilation',
+      kw: l2Kw,
+      sharePct: Math.round((l2Kw / grossDemand) * 100),
+      limitKw: l2Limit,
+      status: l2Kw > l2Limit ? 'high' : 'nominal',
+    },
+    {
+      id: 'level-1',
+      label: 'Floor 1 · Ground Lobby & Security',
+      detail: 'Access control, elevators & atrium',
+      kw: l1Kw,
+      sharePct: Math.round((l1Kw / grossDemand) * 100),
+      limitKw: l1Limit,
+      status: 'nominal',
+    },
+    {
+      id: 'parking-p1-p2',
+      label: 'Parking P1 & P2 · EV Charging Bays',
+      detail: `${sim.current.activeBays} of ${site.totalBays} terminals drawing power`,
+      kw: evKw,
+      sharePct: Math.round((evKw / grossDemand) * 100),
+      limitKw: evLimit,
+      status: evKw > evLimit ? 'breach' : evKw > evLimit * 0.82 ? 'high' : 'nominal',
+    },
+  ];
+
+  // 6. Individual Parking Charging Terminals (split evenly across P1 & P2)
+  const p1Count = Math.ceil(site.totalBays / 2);
+  const slot = clock.slot;
+  const terminals: ParkingTerminal[] = Array.from({ length: site.totalBays }, (_, idx) => {
+    const bayNum = idx + 1;
+    const pad = String(bayNum).padStart(2, '0');
+    const floor: 'P1' | 'P2' = idx < p1Count ? 'P1' : 'P2';
+    const vehicle = sim.vehicles[idx] ?? null;
+
+    if (!energized) {
+      return {
+        terminalId: `T-${pad}`,
+        chargerId: `C-${pad}`,
+        floor,
+        bayIndex: bayNum,
+        status: 'offline',
+        currentKw: 0,
+        maxKw: 22,
+        vehicleId: vehicle?.id ?? null,
+        socPct: vehicle?.soc ?? null,
+        targetSocPct: vehicle?.targetSoc ?? null,
+        departure: vehicle?.dep ?? null,
+        windowLabel: vehicle?.windowLabel ?? null,
+        explanation: 'Building supply isolated.',
+      };
+    }
+
+    if (!vehicle) {
+      return {
+        terminalId: `T-${pad}`,
+        chargerId: `C-${pad}`,
+        floor,
+        bayIndex: bayNum,
+        status: 'idle',
+        currentKw: 0,
+        maxKw: 22,
+        vehicleId: null,
+        socPct: null,
+        targetSocPct: null,
+        departure: null,
+        windowLabel: null,
+        explanation: 'Open bay — ready for next arrival.',
+      };
+    }
+
+    const liveKw = round1(vehicle.allocKw[slot] ?? 0);
+    const isUrgent = state.urgentIds.includes(vehicle.id) || vehicle.isUrgent;
+    const status: ParkingTerminal['status'] = isUrgent
+      ? 'urgent'
+      : liveKw > 0.05
+        ? 'charging'
+        : 'scheduled';
+
+    return {
+      terminalId: `T-${pad}`,
+      chargerId: vehicle.charger,
+      floor,
+      bayIndex: bayNum,
+      status,
+      currentKw: liveKw,
+      maxKw: 22,
+      vehicleId: vehicle.id,
+      socPct: Math.round(vehicle.soc + ((vehicle.finalSoc - vehicle.soc) * Math.min(1, Math.max(0, (slot - vehicle.a) / Math.max(1, vehicle.d - vehicle.a))))),
+      targetSocPct: Math.round(vehicle.targetSoc),
+      departure: vehicle.dep,
+      windowLabel: vehicle.windowLabel,
+      explanation: vehicle.explanation,
+    };
+  });
+
+  return {
+    savedKwhToday,
+    alerts,
+    savingsHistory: {
+      '1D': dayBuckets,
+      '1W': weekSeries,
+      '1M': monthSeries,
+    },
+    monetisation: {
+      boughtKwh,
+      boughtCostEur,
+      avgImportRateEur,
+      soldKwh,
+      soldRevenueEur,
+      exportRateEur,
+      peakDemandSavedEur,
+      arbitrageSavedEur,
+      netPositionEur,
+    },
+    generation: {
+      capacityKwPeak,
+      currentKw: sim.current.solarKw,
+      dailyYieldKwh: sim.solarKwh,
+      selfConsumedKwh,
+      exportedKwh,
+      selfConsumptionPct: sim.solarSelfPct,
+      efficiencyPct: 98.4,
+      panelCount,
+      status: generationStatus,
+    },
+    floors,
+    terminals,
+  };
+}

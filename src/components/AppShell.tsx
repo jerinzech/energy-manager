@@ -142,6 +142,18 @@ export function AppShell({
             <Link
               to={`/${roomQuery}`}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium no-underline transition hover:no-underline ${
+                activeNav === 'hq'
+                  ? 'bg-[#111827] text-white'
+                  : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              Analytics
+            </Link>
+
+            <Link
+              to={`/switchboard${roomQuery}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium no-underline transition hover:no-underline ${
                 activeNav === 'launcher'
                   ? 'bg-[#111827] text-white'
                   : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
@@ -222,18 +234,6 @@ export function AppShell({
                 </div>
               ) : null}
             </div>
-
-            <Link
-              to={`/hq${roomQuery}`}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium no-underline transition hover:no-underline ${
-                activeNav === 'hq'
-                  ? 'bg-[#111827] text-white'
-                  : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
-              }`}
-            >
-              <BarChart3 className="h-3.5 w-3.5" />
-              Analytics
-            </Link>
 
             <a
               href={`/map${roomQuery}`}

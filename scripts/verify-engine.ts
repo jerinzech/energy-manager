@@ -4,10 +4,14 @@ import {
   SITES,
   SITE_BY_ID,
   applyAction,
+  buildAnalyticsReportCsv,
+  buildFacilityTelemetry,
   buildHqSnapshot,
+  buildPortfolioAnalytics,
   buildSiteSimulation,
   buildSiteSnapshot,
   createInitialRoomState,
+  getSwitchboardSuggestions,
 } from '../src/engine';
 
 function assertEqual(actual: unknown, expected: unknown, message?: string): void {
@@ -515,6 +519,31 @@ check('SITE_SET_SELL_TO_GRID exports surplus power cleanly with GDPR isolation',
   assertOk(!hqJson.includes('allocKw'), 'HQ snapshot leaked allocKw');
   assertOk(!hqJson.includes('"vehicles"'), 'HQ snapshot leaked vehicles');
   assertOk(!hqJson.includes('EV-01'), 'HQ snapshot leaked EV-01');
+});
+
+check('portfolio analytics, switchboard suggestions & facility telemetry stay GDPR-clean', () => {
+  const state = createInitialRoomState('verify-analytics');
+  const hq = buildHqSnapshot(state);
+  const portfolio = buildPortfolioAnalytics(hq);
+  assertEqual(portfolio.monthly24.length, 24);
+  assertEqual(portfolio.byBuilding.length, 5);
+  assertOk(portfolio.totals.twoYearGeneratedMwh > 0, 'expected positive 2Y generated MWh');
+  assertOk(portfolio.exchangeLedger.length >= 8, 'expected exchange ledger entries');
+
+  const csv = buildAnalyticsReportCsv(hq);
+  assertOk(csv.includes('24-MONTH HISTORICAL SERIES'), 'CSV missing 24M section');
+  assertOk(!csv.includes('EV-01') && !csv.includes('allocKw'), 'CSV leaked vehicle details');
+
+  const suggestions = getSwitchboardSuggestions(hq);
+  assertOk(Boolean(suggestions.sites['alptech-hq']?.ai.text), 'missing site AI suggestion');
+
+  const siteSnap = buildSiteSnapshot(state, 'alptech-hq');
+  const facility = buildFacilityTelemetry(siteSnap);
+  assertEqual(facility.terminals.length, siteSnap.site.totalBays);
+  assertEqual(facility.floors.length, 5);
+  assertEqual(facility.savingsHistory['1D'].length, 14);
+  assertEqual(facility.savingsHistory['1W'].length, 7);
+  assertEqual(facility.savingsHistory['1M'].length, 30);
 });
 
 console.log(`\n${checks - failures.length}/${checks} checks passed.`);

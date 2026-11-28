@@ -8,10 +8,11 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<LauncherPage />} />
+        <Route path="/" element={<HqPage />} />
+        <Route path="/hq" element={<HqPage />} />
+        <Route path="/switchboard" element={<LauncherPage />} />
         <Route path="/map" element={<Map3DPage />} />
         <Route path="/sites/:siteId" element={<SitePage />} />
-        <Route path="/hq" element={<HqPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

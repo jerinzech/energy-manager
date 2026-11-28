@@ -141,14 +141,17 @@ export default function Map3DPage() {
         <div className="pointer-events-auto flex w-full max-w-[1380px] flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/[0.08] bg-white/95 px-3.5 py-2 text-[#111827] shadow-lg backdrop-blur-md xl:flex-nowrap">
           {/* Left: Brand + Substation Meter */}
           <div className="flex shrink-0 items-center gap-3">
-            <div className="flex items-center gap-2">
+            <Link
+              to={`/?room=${encodeURIComponent(room)}`}
+              className="flex items-center gap-2 no-underline hover:no-underline"
+            >
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#111827] text-white">
                 <Zap className="h-3.5 w-3.5" strokeWidth={2.25} />
               </span>
               <span className="whitespace-nowrap text-[14px] font-bold tracking-[-0.02em] text-[#111827]">
                 Grid-Sense
               </span>
-            </div>
+            </Link>
 
             <div className="hidden h-4 w-px bg-slate-200 sm:block" />
 
@@ -281,7 +284,7 @@ export default function Map3DPage() {
               Buildings
             </button>
             <Link
-              to={`/?room=${encodeURIComponent(room)}`}
+              to={`/switchboard?room=${encodeURIComponent(room)}`}
               className="btn btn-secondary !min-h-0 whitespace-nowrap !rounded-xl !px-3 !py-1.5 text-xs no-underline hover:no-underline"
             >
               <LayoutGrid className="h-3.5 w-3.5 text-[#6b7280]" />
