@@ -38,7 +38,10 @@ function createCanvasTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
+  tex.anisotropy = 16;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
   configure?.(tex);
   tex.needsUpdate = true;
   TEXTURE_CACHE.set(key, tex);
@@ -95,21 +98,24 @@ const CURTAIN_PALETTES: Record<
 };
 
 /**
- * Procedural 512x512 Apple Maps DCE sunlit European architectural facade texture.
- * Soft matte limestone/concrete/aluminum spandrels paired with calm sky-reflective glazing.
+ * Procedural 1024x1024 Apple Maps DCE sunlit European architectural facade
+ * texture. Crisp sunlit spandrel bevels, recessed dark window frames, layered
+ * sky reflection gradients, interior ceiling/blind depth, clean transoms and
+ * sharp mullions/pilasters.
  */
 export function getCurtainWallTexture(
   style: CurtainWallStyle,
   online: boolean,
 ): THREE.Texture {
-  const key = `curtain-dce-v3:${style}:${online ? 'on' : 'off'}`;
-  return createCanvasTexture(key, 512, 512, (ctx, w, h) => {
+  const key = `curtain-dce-v4:${style}:${online ? 'on' : 'off'}`;
+  return createCanvasTexture(key, 1024, 1024, (ctx, w, h) => {
     const pal = CURTAIN_PALETTES[style];
     const floors = 4;
     const cols = 8;
     const floorH = h / floors;
     const colW = w / cols;
-    const spandrelH = 34;
+    const spandrelH = 68;
+    const frameInset = 6;
 
     ctx.fillStyle = online ? pal.mullion : '#64748b';
     ctx.fillRect(0, 0, w, h);
@@ -117,32 +123,45 @@ export function getCurtainWallTexture(
     for (let f = 0; f < floors; f++) {
       const fy = f * floorH;
 
-      // Subtle sunlit spandrel band with clean shadow reveal.
+      // Crisp sunlit spandrel band with clean bevel highlight & shadow reveal.
       const spGrad = ctx.createLinearGradient(0, fy, 0, fy + spandrelH);
       spGrad.addColorStop(0, online ? pal.spandrelTop : '#94a3b8');
       spGrad.addColorStop(1, online ? pal.spandrelBot : '#788496');
       ctx.fillStyle = spGrad;
       ctx.fillRect(0, fy, w, spandrelH);
 
-      ctx.fillStyle = online ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.2)';
-      ctx.fillRect(0, fy, w, 2);
-      ctx.fillStyle = 'rgba(15,23,42,0.1)';
-      ctx.fillRect(0, fy + spandrelH - 2, w, 2);
+      ctx.fillStyle = online ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.22)';
+      ctx.fillRect(0, fy, w, 3);
+      ctx.fillStyle = 'rgba(15,23,42,0.14)';
+      ctx.fillRect(0, fy + spandrelH - 4, w, 4);
 
       // Calm glazed ribbon windows
-      const winY = fy + spandrelH + 3;
-      const winH = floorH - spandrelH - 6;
+      const winY = fy + spandrelH + 7;
+      const winH = floorH - spandrelH - 14;
 
       for (let c = 0; c < cols; c++) {
-        const cx = c * colW + 3;
-        const cw = colW - 6;
+        const cx = c * colW + frameInset;
+        const cw = colW - frameInset * 2;
         const g = ctx.createLinearGradient(cx, winY, cx + cw * 0.45, winY + winH);
         g.addColorStop(0, online ? pal.glassTop : '#475569');
         g.addColorStop(1, online ? pal.glassBot : '#334155');
         ctx.fillStyle = g;
         ctx.fillRect(cx, winY, cw, winH);
 
+        // Recessed dark window frame edge
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.32)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(cx - 1, winY - 1, cw + 2, winH + 2);
+
         if (online) {
+          // Second sky-reflection gradient layer: soft upper glaze band.
+          const sky = ctx.createLinearGradient(cx, winY, cx, winY + winH * 0.55);
+          sky.addColorStop(0, 'rgba(248, 250, 252, 0.20)');
+          sky.addColorStop(1, 'rgba(248, 250, 252, 0)');
+          ctx.fillStyle = sky;
+          ctx.fillRect(cx, winY, cw, winH * 0.55);
+
+          // Diagonal sunlight sheen
           const sheen = 0.14 + hash2d(c, f, style.length * 13 + 5) * 0.12;
           ctx.fillStyle = `rgba(255, 255, 255, ${sheen.toFixed(2)})`;
           ctx.beginPath();
@@ -155,17 +174,20 @@ export function getCurtainWallTexture(
           // Subtle recessed interior blind/ceiling tone for architectural depth
           if (hash2d(c + 3, f + 7, 19) > 0.4) {
             ctx.fillStyle = 'rgba(248, 250, 252, 0.16)';
-            ctx.fillRect(cx + 4, winY + 4, cw - 8, winH * 0.24);
+            ctx.fillRect(cx + 6, winY + 6, cw - 12, winH * 0.24);
           }
         }
 
-        // Delicate transom line
+        // Clean transom line
         ctx.fillStyle = online ? pal.mullion : '#475569';
-        ctx.fillRect(cx, winY + winH * 0.5, cw, 1.5);
+        ctx.fillRect(cx, winY + winH * 0.5, cw, 3);
 
+        // Sharp architectural pilasters with edge catch-light
         if (pal.pilaster && c % 2 === 0) {
           ctx.fillStyle = online ? pal.pilaster : '#828e9e';
-          ctx.fillRect(c * colW - 3, fy, 6, floorH);
+          ctx.fillRect(c * colW - 5, fy, 10, floorH);
+          ctx.fillStyle = 'rgba(255,255,255,0.35)';
+          ctx.fillRect(c * colW - 5, fy, 2, floorH);
         }
       }
     }
@@ -173,92 +195,118 @@ export function getCurtainWallTexture(
 }
 
 /**
- * Procedural 256x256 Apple Maps-clear steel-blue monocrystalline PV module grid
- * with crisp silver frames and delicate busbars.
+ * Procedural 1024x1024 Apple Maps-clear steel-blue monocrystalline PV module:
+ * a 6x8 wafer cell grid with chamfered diamond corner notches, fine silver
+ * collector fingers, crisp dual vertical busbars, a rich deep cobalt gradient
+ * and a brushed anodized aluminum outer bezel.
  */
 export function getSolarPanelTexture(): THREE.Texture {
-  return createCanvasTexture('solar-pv-256-dce-v3', 256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#e2e8f0';
+  return createCanvasTexture('solar-pv-1024-dce-v4', 1024, 1024, (ctx, w, h) => {
+    // Brushed anodized aluminum bezel field
+    const bez = ctx.createLinearGradient(0, 0, 0, h);
+    bez.addColorStop(0, '#f1f4f8');
+    bez.addColorStop(0.5, '#d5dbe2');
+    bez.addColorStop(1, '#e9edf2');
+    ctx.fillStyle = bez;
     ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.30)';
+    for (let y = 1; y < h; y += 3) {
+      ctx.fillRect(0, y, w, 1);
+    }
 
-    const pad = 6;
-    ctx.fillStyle = '#152d54';
-    ctx.fillRect(pad, pad, w - pad * 2, h - pad * 2);
-
-    const cols = 4;
-    const rows = 6;
+    const pad = 26;
     const innerW = w - pad * 2;
     const innerH = h - pad * 2;
+
+    // Deep cobalt module field
+    const field = ctx.createLinearGradient(0, 0, 0, h);
+    field.addColorStop(0, '#16305e');
+    field.addColorStop(1, '#122649');
+    ctx.fillStyle = field;
+    ctx.fillRect(pad, pad, innerW, innerH);
+
+    // Crisp bezel inner edge
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(pad - 2, pad - 2, innerW + 4, innerH + 4);
+
+    const cols = 6;
+    const rows = 8;
     const cellW = innerW / cols;
     const cellH = innerH / rows;
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        const x = pad + c * cellW + 1.5;
-        const y = pad + r * cellH + 1.5;
-        const cw = cellW - 3;
-        const ch = cellH - 3;
+        const x = pad + c * cellW + 3;
+        const y = pad + r * cellH + 3;
+        const cw = cellW - 6;
+        const ch = cellH - 6;
 
+        // Rich deep cobalt wafer cell
         const grad = ctx.createLinearGradient(x, y, x + cw, y + ch);
         grad.addColorStop(0, '#1d3b6b');
-        grad.addColorStop(0.5, '#19335c');
+        grad.addColorStop(0.5, '#17305a');
         grad.addColorStop(1, '#274d8a');
         ctx.fillStyle = grad;
         ctx.fillRect(x, y, cw, ch);
 
-        ctx.fillStyle = 'rgba(241, 245, 249, 0.16)';
-        for (let f = 1; f <= 4; f++) {
-          ctx.fillRect(x, y + (ch * f) / 5, cw, 0.7);
+        // Fine horizontal silver collector fingers
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.14)';
+        for (let f = 1; f <= 10; f++) {
+          ctx.fillRect(x, y + (ch * f) / 11, cw, 1);
         }
 
-        ctx.fillStyle = 'rgba(241, 245, 249, 0.42)';
-        ctx.fillRect(x + cw * 0.28, y, 1.2, ch);
-        ctx.fillRect(x + cw * 0.72, y, 1.2, ch);
+        // Crisp dual vertical busbars with dark relief edges
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+        ctx.fillRect(x + cw * 0.3 - 3, y, 8, ch);
+        ctx.fillRect(x + cw * 0.7 - 3, y, 8, ch);
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.5)';
+        ctx.fillRect(x + cw * 0.3 - 2, y, 4, ch);
+        ctx.fillRect(x + cw * 0.7 - 2, y, 4, ch);
       }
     }
 
+    // Chamfered diamond corner notches at wafer intersections
     ctx.fillStyle = '#f1f5f9';
     for (let r = 1; r < rows; r++) {
       for (let c = 1; c < cols; c++) {
         const cx = pad + c * cellW;
         const cy = pad + r * cellH;
+        const k = 5;
         ctx.beginPath();
-        ctx.moveTo(cx, cy - 2.4);
-        ctx.lineTo(cx + 2.4, cy);
-        ctx.lineTo(cx, cy + 2.4);
-        ctx.lineTo(cx - 2.4, cy);
+        ctx.moveTo(cx, cy - k);
+        ctx.lineTo(cx + k, cy);
+        ctx.lineTo(cx, cy + k);
+        ctx.lineTo(cx - k, cy);
         ctx.closePath();
         ctx.fill();
       }
     }
-
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, w - 2, h - 2);
   });
 }
 
 /**
- * Procedural 512x256 Apple Maps DCE light-slate roadway texture with warm pale
- * limestone sidewalks/curbs and crisp white center markings.
+ * Procedural 1024x512 Apple Maps DCE light-slate roadway texture with
+ * high-density mineral micro-aggregate, subtle dual tire tracks, sharp
+ * limestone sidewalk curbs with paver joints and crisp white markings.
  */
 export function getAsphaltRoadTexture(): THREE.Texture {
   return createCanvasTexture(
-    'asphalt-road-512-dce-v3',
+    'asphalt-road-1024-dce-v4',
+    1024,
     512,
-    256,
     (ctx, w, h) => {
       // Clean Apple Maps DCE slate roadway
       ctx.fillStyle = '#919aa6';
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle tire-wear tracks
+      // Subtle dual tire-wear tracks
       ctx.fillStyle = 'rgba(71, 85, 105, 0.14)';
       ctx.fillRect(0, h * 0.28, w, h * 0.13);
       ctx.fillRect(0, h * 0.59, w, h * 0.13);
 
-      // Fine mineral speckle
-      for (let i = 0; i < 1200; i++) {
+      // High-density fine mineral micro-aggregate speckle
+      for (let i = 0; i < 4800; i++) {
         const rx = Math.floor(hash2d(i, 1, 91) * w);
         const ry = Math.floor(hash2d(i, 2, 91) * h);
         const shade = hash2d(i, 3, 91) > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)';
@@ -266,33 +314,33 @@ export function getAsphaltRoadTexture(): THREE.Texture {
         ctx.fillRect(rx, ry, 2, 2);
       }
 
-      // Pale architectural stone curbs / sidewalk edges
-      const curbH = 20;
+      // Sharp pale architectural stone curbs / sidewalk edges
+      const curbH = 40;
       ctx.fillStyle = '#e8e6e0';
       ctx.fillRect(0, 0, w, curbH);
       ctx.fillRect(0, h - curbH, w, curbH);
 
       ctx.fillStyle = '#c4c0b6';
-      ctx.fillRect(0, curbH - 3, w, 3);
-      ctx.fillRect(0, h - curbH, w, 3);
+      ctx.fillRect(0, curbH - 6, w, 6);
+      ctx.fillRect(0, h - curbH, w, 6);
 
-      for (let x = 0; x < w; x += 64) {
-        ctx.fillStyle = 'rgba(100, 116, 139, 0.2)';
-        ctx.fillRect(x, 0, 2, curbH);
-        ctx.fillRect(x, h - curbH, 2, curbH);
+      for (let x = 0; x < w; x += 128) {
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.22)';
+        ctx.fillRect(x, 0, 4, curbH);
+        ctx.fillRect(x, h - curbH, 4, curbH);
       }
 
-      // Clean white shoulder lines
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
-      ctx.fillRect(0, curbH + 5, w, 3);
-      ctx.fillRect(0, h - curbH - 8, w, 3);
+      // Crisp white shoulder lines
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+      ctx.fillRect(0, curbH + 10, w, 5);
+      ctx.fillRect(0, h - curbH - 15, w, 5);
 
       // Dashed white center divider
       ctx.fillStyle = '#ffffff';
-      const dashLen = 136;
-      const gapLen = 120;
-      for (let x = 24; x < w; x += dashLen + gapLen) {
-        ctx.fillRect(x, h / 2 - 4, dashLen, 8);
+      const dashLen = 272;
+      const gapLen = 240;
+      for (let x = 48; x < w; x += dashLen + gapLen) {
+        ctx.fillRect(x, h / 2 - 8, dashLen, 16);
       }
     },
     (tex) => {
@@ -303,38 +351,45 @@ export function getAsphaltRoadTexture(): THREE.Texture {
 }
 
 /**
- * Procedural 512x512 warm alabaster European pedestrian courtyard pavers.
+ * Procedural 1024x1024 warm alabaster European pedestrian courtyard of
+ * architectural limestone pavers in a 12x12 grid with fine mortar joints,
+ * warm stone variation and sunlit edge bevels.
  */
 export function getConcretePlazaTexture(): THREE.Texture {
-  return createCanvasTexture('concrete-plaza-512-dce-v3', 512, 512, (ctx, w, h) => {
-    ctx.fillStyle = '#e5e2da';
+  return createCanvasTexture('concrete-plaza-1024-dce-v4', 1024, 1024, (ctx, w, h) => {
+    // Fine mortar joint bed
+    ctx.fillStyle = '#c9c4b8';
     ctx.fillRect(0, 0, w, h);
 
-    const grid = 8;
+    const grid = 12;
     const tile = w / grid;
     for (let r = 0; r < grid; r++) {
       for (let c = 0; c < grid; c++) {
-        const v = Math.floor(234 + hash2d(c, r, 13) * 12);
-        const warm = Math.floor(hash2d(c + 5, r + 9, 29) * 5);
+        const v = Math.floor(228 + hash2d(c, r, 13) * 12);
+        const warm = Math.floor(hash2d(c + 5, r + 9, 29) * 6);
         ctx.fillStyle = `rgb(${v + warm}, ${v + 1}, ${v - warm})`;
         ctx.fillRect(c * tile + 2, r * tile + 2, tile - 4, tile - 4);
 
-        ctx.fillStyle = 'rgba(255,255,255,0.28)';
-        ctx.fillRect(c * tile + 2, r * tile + 2, tile - 4, 2);
+        // Sunlit edge bevel: top catch-light, bottom soft shadow
+        ctx.fillStyle = 'rgba(255,255,255,0.30)';
+        ctx.fillRect(c * tile + 2, r * tile + 2, tile - 4, 3);
+        ctx.fillStyle = 'rgba(100,116,139,0.14)';
+        ctx.fillRect(c * tile + 2, r * tile + tile - 5, tile - 4, 3);
       }
     }
   });
 }
 
-/** Procedural 256x256 pale crushed ballast gravel texture for relay & solar terrace pads. */
+/** Procedural 512x512 pale crushed ballast gravel texture for relay & solar park pads. */
 export function getGravelPadTexture(): THREE.Texture {
-  return createCanvasTexture('substation-gravel-256-dce-v3', 256, 256, (ctx, w, h) => {
+  return createCanvasTexture('substation-gravel-512-dce-v4', 512, 512, (ctx, w, h) => {
     ctx.fillStyle = '#d9dce0';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 1400; i++) {
+    // Finer crushed ballast stone aggregate
+    for (let i = 0; i < 5200; i++) {
       const rx = Math.floor(hash2d(i, 4, 71) * w);
       const ry = Math.floor(hash2d(i, 8, 71) * h);
-      const sz = 2 + Math.floor(hash2d(i, 11, 71) * 3);
+      const sz = 1 + Math.floor(hash2d(i, 11, 71) * 2);
       const tone = hash2d(i, 15, 71);
       ctx.fillStyle = tone > 0.66 ? '#e8eaee' : tone > 0.33 ? '#cfd4db' : '#b8bfc9';
       ctx.fillRect(rx, ry, sz, sz);
@@ -342,20 +397,68 @@ export function getGravelPadTexture(): THREE.Texture {
   });
 }
 
-/** Procedural 256x256 pale architectural gravel roof membrane framing solar panels cleanly. */
+/**
+ * Procedural 512x512 pale architectural standing-seam / gravel-ballast roof
+ * membrane with crisp seam ribs and subtle grain, framing solar panels cleanly.
+ */
 export function getRoofMembraneTexture(): THREE.Texture {
-  return createCanvasTexture('roof-membrane-256-dce-v3', 256, 256, (ctx, w, h) => {
+  return createCanvasTexture('roof-membrane-512-dce-v4', 512, 512, (ctx, w, h) => {
     ctx.fillStyle = '#d6d9de';
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.25)';
-    for (let y = 0; y < h; y += 32) {
-      ctx.fillRect(0, y, w, 2);
+
+    // Crisp standing-seam ribs (light crest + dark shadow)
+    for (let y = 0; y < h; y += 64) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+      ctx.fillRect(0, y, w, 3);
+      ctx.fillStyle = 'rgba(100, 116, 139, 0.30)';
+      ctx.fillRect(0, y + 3, w, 2);
     }
-    for (let i = 0; i < 650; i++) {
+
+    // Subtle cross joints
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+    for (let x = 0; x < w; x += 128) {
+      ctx.fillRect(x, 0, 2, h);
+    }
+
+    // Subtle ballast grain
+    for (let i = 0; i < 2600; i++) {
       const rx = Math.floor(hash2d(i, 3, 19) * w);
       const ry = Math.floor(hash2d(i, 6, 19) * h);
       ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.2)' : 'rgba(100,116,139,0.08)';
       ctx.fillRect(rx, ry, 2, 2);
     }
+  });
+}
+
+/**
+ * Procedural 512x512 brushed architectural parking deck concrete (#dfe2e6)
+ * with subtle expansion slab joints, fine aggregate speckle and soft lane
+ * wear markings.
+ */
+export function getParkingDeckTexture(): THREE.Texture {
+  return createCanvasTexture('parking-deck-512-dce-v4', 512, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#dfe2e6';
+    ctx.fillRect(0, 0, w, h);
+
+    // Soft lane wear markings where tires track
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.10)';
+    ctx.fillRect(0, h * 0.3, w, h * 0.09);
+    ctx.fillRect(0, h * 0.61, w, h * 0.09);
+
+    // Fine aggregate speckle
+    for (let i = 0; i < 3400; i++) {
+      const rx = Math.floor(hash2d(i, 5, 47) * w);
+      const ry = Math.floor(hash2d(i, 9, 47) * h);
+      const shade = hash2d(i, 13, 47) > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(71,85,105,0.06)';
+      ctx.fillStyle = shade;
+      ctx.fillRect(rx, ry, 2, 2);
+    }
+
+    // Subtle expansion slab joints
+    ctx.fillStyle = 'rgba(100, 116, 139, 0.20)';
+    ctx.fillRect(w / 2 - 2, 0, 4, h);
+    ctx.fillRect(0, h / 2 - 2, w, 4);
+    ctx.fillRect(0, 0, w, 3);
+    ctx.fillRect(0, h - 3, w, 3);
   });
 }

@@ -153,7 +153,7 @@ export function GrenobleUrbanDetails({
       new THREE.Vector3(-90, 0.03, -64),
     ];
     const curve = new THREE.CatmullRomCurve3(points);
-    const segs = 40;
+    const segs = 96;
     const width = 12.5;
     const sampled = curve.getPoints(segs);
     const verts: number[] = [];
@@ -264,11 +264,7 @@ export function GrenobleUrbanDetails({
         {wireframe ? (
           <meshBasicMaterial color="#0f2942" />
         ) : (
-          <meshStandardMaterial
-            color="#8ec5e8"
-            roughness={0.14}
-            metalness={0.18}
-          />
+          <meshStandardMaterial color="#84bfe6" roughness={0.12} metalness={0.28} />
         )}
       </mesh>
       {/* Pale limestone river embankment wall along east bank */}
@@ -290,12 +286,24 @@ export function GrenobleUrbanDetails({
               <meshStandardMaterial map={roadTex} roughness={0.82} />
             )}
           </mesh>
-          {/* Low architectural bridge side parapets */}
+          {/* Low architectural bridge side parapets + brushed-metal handrail bars */}
           {[-1.65, 1.65].map((pz, pi) => (
-            <mesh key={pi} position={[0, 0.28, pz]} castShadow={!wireframe}>
-              <boxGeometry args={[16, 0.28, 0.14]} />
-              <meshStandardMaterial color={wireframe ? '#38bdf8' : '#e8e6e0'} roughness={0.7} />
-            </mesh>
+            <group key={pi}>
+              <mesh position={[0, 0.28, pz]} castShadow={!wireframe}>
+                <boxGeometry args={[16, 0.28, 0.14]} />
+                <meshStandardMaterial
+                  color={wireframe ? '#38bdf8' : '#e8e6e0'}
+                  roughness={0.7}
+                />
+              </mesh>
+              {/* Brushed-metal top handrail bar atop the parapet */}
+              {!wireframe && (
+                <mesh position={[0, 0.45, pz]} castShadow>
+                  <boxGeometry args={[16, 0.06, 0.08]} />
+                  <meshStandardMaterial color="#94a3b8" metalness={0.75} roughness={0.28} />
+                </mesh>
+              )}
+            </group>
           ))}
         </group>
       ))}
@@ -317,18 +325,18 @@ export function GrenobleUrbanDetails({
       {/* Western Boulevard European Roundabout at [-42, 8.2] */}
       <group position={[-42, 0.03, 8.2]}>
         <mesh rotation-x={-Math.PI / 2} receiveShadow={!wireframe}>
-          <circleGeometry args={[3.9, 32]} />
+          <circleGeometry args={[3.9, 64]} />
           <meshBasicMaterial color={wireframe ? '#0b1120' : '#919aa6'} />
         </mesh>
         <mesh position={[0, 0.04, 0]} castShadow={!wireframe} receiveShadow={!wireframe}>
-          <cylinderGeometry args={[2.0, 2.05, 0.12, 28]} />
+          <cylinderGeometry args={[2.0, 2.05, 0.12, 64]} />
           <meshStandardMaterial
             color={wireframe ? '#0f172a' : '#e8e6e0'}
             roughness={0.85}
           />
         </mesh>
         <mesh position={[0, 0.11, 0]} rotation-x={-Math.PI / 2} receiveShadow={!wireframe}>
-          <circleGeometry args={[1.75, 28]} />
+          <circleGeometry args={[1.75, 64]} />
           <meshStandardMaterial color={wireframe ? '#0b1120' : lawnColor} roughness={0.95} />
         </mesh>
       </group>
@@ -360,11 +368,11 @@ export function GrenobleUrbanDetails({
       {!wireframe && (
         <group>
           <instancedMesh ref={shadowRef} args={[undefined, undefined, treeCount]}>
-            <circleGeometry args={[1.05, 14]} />
+            <circleGeometry args={[1.05, 28]} />
             <meshBasicMaterial color="#1e293b" transparent opacity={0.14} depthWrite={false} />
           </instancedMesh>
           <instancedMesh ref={trunkRef} args={[undefined, undefined, treeCount]} castShadow>
-            <cylinderGeometry args={[0.1, 0.14, 1.25, 6]} />
+            <cylinderGeometry args={[0.1, 0.14, 1.25, 12]} />
             <meshStandardMaterial color="#8c735b" roughness={0.95} />
           </instancedMesh>
           <instancedMesh
@@ -373,7 +381,7 @@ export function GrenobleUrbanDetails({
             castShadow
             receiveShadow
           >
-            <icosahedronGeometry args={[0.92, 1]} />
+            <icosahedronGeometry args={[0.92, 3]} />
             <meshStandardMaterial roughness={0.86} metalness={0.02} />
           </instancedMesh>
           <instancedMesh
@@ -382,7 +390,7 @@ export function GrenobleUrbanDetails({
             castShadow
             receiveShadow
           >
-            <icosahedronGeometry args={[0.78, 1]} />
+            <icosahedronGeometry args={[0.78, 3]} />
             <meshStandardMaterial roughness={0.84} metalness={0.02} />
           </instancedMesh>
         </group>

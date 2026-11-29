@@ -7,6 +7,7 @@ import type { CarChargeState, ParkingTerminal, SiteConfig } from '../engine';
 import {
   getConcretePlazaTexture,
   getCurtainWallTexture,
+  getParkingDeckTexture,
   getRoofMembraneTexture,
   getSolarPanelTexture,
 } from './textures';
@@ -46,6 +47,28 @@ function curtainStyle(id: SiteConfig['id']): CurtainWallStyle {
   if (id === 'isere-rd' || id === 'vercors-control') return 'limestone';
   if (id === 'dauphine-cloud') return 'dark';
   return 'glass';
+}
+
+/**
+ * UV-scaled box facade geometry (matching BuildingMesh.tsx): side faces tile
+ * the curtain wall by real-world dimensions while top/bottom faces stay 1:1
+ * for the roof membrane material.
+ */
+function buildFacadeBoxGeometry(w: number, h: number, d: number): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const scaleFace = (faceIndex: number, sx: number, sy: number) => {
+    const start = faceIndex * 4;
+    for (let v = start; v < start + 4; v++) {
+      uv.setXY(v, uv.getX(v) * sx, uv.getY(v) * sy);
+    }
+  };
+  scaleFace(0, Math.max(0.5, d / 8), Math.max(0.5, h / 10));
+  scaleFace(1, Math.max(0.5, d / 8), Math.max(0.5, h / 10));
+  scaleFace(4, Math.max(0.5, w / 8), Math.max(0.5, h / 10));
+  scaleFace(5, Math.max(0.5, w / 8), Math.max(0.5, h / 10));
+  uv.needsUpdate = true;
+  return geo;
 }
 
 function chargeVisual(state: CarChargeState): {
@@ -168,8 +191,9 @@ function InteractiveParkedEv({
           <boxGeometry args={[0.24, 0.84, 0.16]} />
           <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.4} />
         </mesh>
-        <mesh position={[0, 0.66, 0.09]}>
-          <boxGeometry args={[0.16, 0.14, 0.03]} />
+        {/* Charge status beacon sphere */}
+        <mesh position={[0, 0.885, 0]}>
+          <sphereGeometry args={[0.075, 18, 14]} />
           <meshBasicMaterial color={isOccupied ? vis.glow : '#94a3b8'} toneMapped={false} />
         </mesh>
       </group>
@@ -229,7 +253,7 @@ function InteractiveParkedEv({
             [0.5, 0.16, 0.64],
           ].map(([wx, wy, wz], wi) => (
             <mesh key={wi} position={[wx, wy, wz]} rotation={[0, 0, Math.PI / 2]}>
-              <cylinderGeometry args={[0.16, 0.16, 0.11, 10]} />
+              <cylinderGeometry args={[0.16, 0.16, 0.11, 18]} />
               <meshStandardMaterial color="#111827" roughness={0.85} />
             </mesh>
           ))}
@@ -364,6 +388,162 @@ function CameraPresetMover({ viewMode }: { viewMode: FacilityViewMode }) {
   return null;
 }
 
+/** One guarded edge of a parking deck perimeter. */
+interface DeckEdge {
+  axis: 'x' | 'z';
+  line: number;
+  from: number;
+  to: number;
+  inward: 1 | -1;
+}
+
+/**
+ * Guarded perimeter edges of the studio podium. North/South edges run the
+ * full deck width; East/West edges fit strictly between them. Floor P1 splits
+ * its front/south edge into two wings around a clean 3.2m vehicle entry gap.
+ */
+function deckGuardEdges(w: number, d: number, floor: 1 | 2): DeckEdge[] {
+  const nx = -w / 2 + 0.12;
+  const px = w / 2 - 0.12;
+  const nz = -d / 2 + 0.12;
+  const pz = d / 2 - 0.12;
+  const sideFrom = -d / 2 + 0.22;
+  const sideTo = d / 2 - 0.22;
+  const edges: DeckEdge[] = [
+    { axis: 'x', line: nz, from: nx, to: px, inward: 1 },
+    { axis: 'z', line: nx, from: sideFrom, to: sideTo, inward: 1 },
+    { axis: 'z', line: px, from: sideFrom, to: sideTo, inward: -1 },
+  ];
+  if (floor === 2) {
+    edges.push({ axis: 'x', line: pz, from: nx, to: px, inward: -1 });
+  } else {
+    edges.push(
+      { axis: 'x', line: pz, from: nx, to: -1.6, inward: -1 },
+      { axis: 'x', line: pz, from: 1.6, to: px, inward: -1 },
+    );
+  }
+  return edges;
+}
+
+/**
+ * Complete 4-sided architectural parking guardrail: low concrete curb,
+ * baluster stanchion posts every ~1.5m anchored up to the rails, brushed
+ * aluminum top handrail + mid-rail, optional tinted safety-glass balustrade
+ * panels, and twin safety bollards flanking the P1 vehicle entry gap.
+ */
+function DeckGuardrail({
+  w,
+  d,
+  floor,
+  slabTop,
+  glass,
+}: {
+  w: number;
+  d: number;
+  floor: 1 | 2;
+  slabTop: number;
+  glass: boolean;
+}) {
+  const edges = deckGuardEdges(w, d, floor);
+
+  return (
+    <group>
+      {edges.map((edge, ei) => {
+        const len = edge.to - edge.from;
+        const mid = (edge.from + edge.to) / 2;
+        const isX = edge.axis === 'x';
+
+        const curbSize: [number, number, number] = isX ? [len, 0.14, 0.12] : [0.12, 0.14, len];
+        const curbPos: [number, number, number] = isX
+          ? [mid, slabTop + 0.07, edge.line]
+          : [edge.line, slabTop + 0.07, mid];
+        const topSize: [number, number, number] = isX
+          ? [len, 0.055, 0.055]
+          : [0.055, 0.055, len];
+        const topPos: [number, number, number] = isX
+          ? [mid, slabTop + 0.54, edge.line]
+          : [edge.line, slabTop + 0.54, mid];
+        const midRailSize: [number, number, number] = isX
+          ? [len, 0.035, 0.035]
+          : [0.035, 0.035, len];
+        const midRailPos: [number, number, number] = isX
+          ? [mid, slabTop + 0.31, edge.line]
+          : [edge.line, slabTop + 0.31, mid];
+        const glassSize: [number, number, number] = isX ? [len, 0.4, 0.02] : [0.02, 0.4, len];
+        const glassPos: [number, number, number] = isX
+          ? [mid, slabTop + 0.34, edge.line + 0.02 * edge.inward]
+          : [edge.line + 0.02 * edge.inward, slabTop + 0.34, mid];
+
+        const postCount = Math.max(2, Math.ceil(len / 1.5) + 1);
+        const posts = Array.from({ length: postCount }, (_, pi) => {
+          const t = edge.from + (len / (postCount - 1)) * pi;
+          return isX
+            ? ([t, slabTop + 0.27, edge.line] as [number, number, number])
+            : ([edge.line, slabTop + 0.27, t] as [number, number, number]);
+        });
+
+        return (
+          <group key={ei}>
+            {/* Low perimeter concrete wheel curb / kickplate */}
+            <mesh position={curbPos} castShadow receiveShadow>
+              <boxGeometry args={curbSize} />
+              <meshStandardMaterial color="#e4e6e3" roughness={0.8} metalness={0.05} />
+            </mesh>
+
+            {/* Baluster stanchion posts anchored from the curb to the top rail */}
+            {posts.map((pos, pi) => (
+              <mesh key={pi} position={pos} castShadow>
+                <boxGeometry args={[0.045, 0.54, 0.045]} />
+                <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.35} />
+              </mesh>
+            ))}
+
+            {/* Brushed-aluminum top handrail + mid-rail */}
+            <mesh position={topPos} castShadow>
+              <boxGeometry args={topSize} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.35} />
+            </mesh>
+            <mesh position={midRailPos} castShadow>
+              <boxGeometry args={midRailSize} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.35} />
+            </mesh>
+
+            {/* Translucent safety-glass balustrade panels (P2) */}
+            {glass ? (
+              <mesh position={glassPos}>
+                <boxGeometry args={glassSize} />
+                <meshStandardMaterial
+                  color="#cbd5e1"
+                  transparent
+                  opacity={0.22}
+                  roughness={0.15}
+                  metalness={0.1}
+                  depthWrite={false}
+                />
+              </mesh>
+            ) : null}
+          </group>
+        );
+      })}
+
+      {/* Twin safety bollards flanking the P1 front vehicle entry gap */}
+      {floor === 1 &&
+        [-1.9, 1.9].map((bx, bi) => (
+          <group key={bi} position={[bx, 0, d / 2 - 0.12]}>
+            <mesh position={[0, slabTop + 0.33, 0]} castShadow>
+              <cylinderGeometry args={[0.07, 0.07, 0.66, 12]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.55} roughness={0.3} />
+            </mesh>
+            <mesh position={[0, slabTop + 0.56, 0]}>
+              <cylinderGeometry args={[0.08, 0.08, 0.08, 12]} />
+              <meshStandardMaterial color="#f59e0b" roughness={0.5} />
+            </mesh>
+          </group>
+        ))}
+    </group>
+  );
+}
+
 function SingleBuildingScene({
   site,
   terminals,
@@ -389,6 +569,7 @@ function SingleBuildingScene({
   const roofTex = useMemo(() => getRoofMembraneTexture(), []);
   const plazaTex = useMemo(() => getConcretePlazaTexture(), []);
   const solarTex = useMemo(() => getSolarPanelTexture(), []);
+  const deckTex = useMemo(() => getParkingDeckTexture(), []);
 
   // Size the parking podium cleanly to hold all bays on P1 & P2 with generous aisle spacing.
   const p1Terms = useMemo(() => terminals.filter((t) => t.floor === 'P1'), [terminals]);
@@ -398,6 +579,42 @@ function SingleBuildingScene({
   const podiumW = Math.max(12, colsPerRow * 1.9 + 2.4);
   const podiumD = 10.6;
   const upperH = Math.max(6.2, site.layout.h * 0.72);
+  const upperW = podiumW - 0.4;
+  const upperD = podiumD - 0.5;
+  const roofTop = 0.24 + upperH + 0.12;
+
+  const facadeGeo = useMemo(
+    () => buildFacadeBoxGeometry(upperW, upperH, upperD),
+    [upperW, upperH, upperD],
+  );
+  const wallMat = useMemo(
+    () => new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.32, metalness: 0.18 }),
+    [],
+  );
+  const roofMat = useMemo(
+    () => new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.85, metalness: 0.04 }),
+    [],
+  );
+  useEffect(() => {
+    wallMat.map = wallTex;
+    wallMat.needsUpdate = true;
+  }, [wallMat, wallTex]);
+  useEffect(() => {
+    roofMat.map = roofTex;
+    roofMat.needsUpdate = true;
+  }, [roofMat, roofTex]);
+  useEffect(
+    () => () => {
+      facadeGeo.dispose();
+      wallMat.dispose();
+      roofMat.dispose();
+    },
+    [facadeGeo, wallMat, roofMat],
+  );
+  const facadeMaterials = useMemo(
+    () => [wallMat, wallMat, roofMat, roofMat, wallMat, wallMat],
+    [wallMat, roofMat],
+  );
 
   const placedBays = useMemo<PlacedBayWithSeed[]>(() => {
     const out: PlacedBayWithSeed[] = [];
@@ -438,7 +655,7 @@ function SingleBuildingScene({
   return (
     <>
       <color attach="background" args={['#eef1f5']} />
-      <Environment resolution={256} frames={1}>
+      <Environment resolution={512} frames={1}>
         <Lightformer
           form="rect"
           intensity={1.7}
@@ -463,8 +680,10 @@ function SingleBuildingScene({
         intensity={1.55}
         color="#fffdf8"
         castShadow
-        shadow-mapSize-width={1024}
-        shadow-mapSize-height={1024}
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
+        shadow-normalBias={0.025}
+        shadow-bias={-0.0002}
         shadow-camera-left={-20}
         shadow-camera-right={20}
         shadow-camera-top={20}
@@ -486,13 +705,34 @@ function SingleBuildingScene({
         <group>
           <mesh position={[0, DECK_1_Y, 0]} receiveShadow>
             <boxGeometry args={[podiumW, 0.16, podiumD]} />
-            <meshStandardMaterial color="#e4e6e3" roughness={0.84} />
+            <meshStandardMaterial map={deckTex} roughness={0.82} metalness={0.04} />
           </mesh>
           {/* Center driving lane line on P1 */}
           <mesh position={[0, DECK_1_Y + 0.09, 0]} rotation-x={-Math.PI / 2}>
             <planeGeometry args={[podiumW - 1.6, 0.08]} />
             <meshBasicMaterial color="#ffffff" transparent opacity={0.75} />
           </mesh>
+          {/* Compact concrete wheel-stop bumpers per P1 bay */}
+          {placedBays
+            .filter((b) => b.terminal.floor === 'P1')
+            .map((bay) => (
+              <mesh
+                key={`p1-stop-${bay.terminal.terminalId}`}
+                position={[bay.x, bay.y + 0.045, bay.z + (bay.rotY === 0 ? 1.3 : -1.3)]}
+                castShadow
+              >
+                <boxGeometry args={[0.9, 0.09, 0.14]} />
+                <meshStandardMaterial color="#e8eaed" roughness={0.85} metalness={0.03} />
+              </mesh>
+            ))}
+          {/* Complete 4-sided guardrail with 3.2m front entry gap + bollards */}
+          <DeckGuardrail
+            w={podiumW}
+            d={podiumD}
+            floor={1}
+            slabTop={DECK_1_Y + 0.08}
+            glass={false}
+          />
         </group>
       ) : null}
 
@@ -501,19 +741,27 @@ function SingleBuildingScene({
         <group>
           <mesh position={[0, DECK_2_Y, 0]} castShadow receiveShadow>
             <boxGeometry args={[podiumW, 0.16, podiumD]} />
-            <meshStandardMaterial color="#e7e9e6" roughness={0.82} />
+            <meshStandardMaterial map={deckTex} roughness={0.82} metalness={0.04} />
           </mesh>
           <mesh position={[0, DECK_2_Y + 0.09, 0]} rotation-x={-Math.PI / 2}>
             <planeGeometry args={[podiumW - 1.6, 0.08]} />
             <meshBasicMaterial color="#ffffff" transparent opacity={0.75} />
           </mesh>
-          {/* Safety parapet rails around P2 */}
-          {[-podiumD / 2 + 0.1, podiumD / 2 - 0.1].map((rz, i) => (
-            <mesh key={i} position={[0, DECK_2_Y + 0.45, rz]}>
-              <boxGeometry args={[podiumW - 0.4, 0.07, 0.06]} />
-              <meshStandardMaterial color="#cbd5e1" metalness={0.55} roughness={0.35} />
-            </mesh>
-          ))}
+          {/* Compact concrete wheel-stop bumpers per P2 bay */}
+          {placedBays
+            .filter((b) => b.terminal.floor === 'P2')
+            .map((bay) => (
+              <mesh
+                key={`p2-stop-${bay.terminal.terminalId}`}
+                position={[bay.x, bay.y + 0.045, bay.z + (bay.rotY === 0 ? 1.3 : -1.3)]}
+                castShadow
+              >
+                <boxGeometry args={[0.9, 0.09, 0.14]} />
+                <meshStandardMaterial color="#e8eaed" roughness={0.85} metalness={0.03} />
+              </mesh>
+            ))}
+          {/* Complete 4-sided guardrail with translucent glass balustrade */}
+          <DeckGuardrail w={podiumW} d={podiumD} floor={2} slabTop={DECK_2_Y + 0.08} glass />
         </group>
       ) : null}
 
@@ -553,34 +801,119 @@ function SingleBuildingScene({
             <boxGeometry args={[podiumW + 0.2, 0.24, podiumD + 0.2]} />
             <meshStandardMaterial color="#efede8" roughness={0.65} />
           </mesh>
-          {/* Main architectural facade volume */}
-          <mesh position={[0, 0.24 + upperH / 2, 0]} castShadow receiveShadow>
-            <boxGeometry args={[podiumW - 0.4, upperH, podiumD - 0.5]} />
-            <meshStandardMaterial map={wallTex} roughness={0.32} metalness={0.18} />
-          </mesh>
+          {/* Main architectural facade volume (UV-scaled so the curtain wall
+              never stretches; roof membrane material on top/bottom faces) */}
+          <mesh
+            geometry={facadeGeo}
+            position={[0, 0.24 + upperH / 2, 0]}
+            material={facadeMaterials}
+            castShadow
+            receiveShadow
+          />
           {/* Roof membrane cap */}
           <mesh position={[0, 0.24 + upperH + 0.06, 0]} receiveShadow>
-            <boxGeometry args={[podiumW - 0.4, 0.12, podiumD - 0.5]} />
+            <boxGeometry args={[upperW, 0.12, upperD]} />
             <meshStandardMaterial map={roofTex} roughness={0.85} />
           </mesh>
-          {/* Tilted monocrystalline rooftop solar arrays */}
-          {[-2.4, 0, 2.4].map((rz, ri) => (
-            <mesh
-              key={ri}
-              position={[0, 0.24 + upperH + 0.52, rz]}
-              rotation={[0.32, 0, 0]}
-              castShadow
-            >
-              <boxGeometry args={[podiumW - 2.4, 0.08, 1.85]} />
-              <meshStandardMaterial
-                map={solarTex}
-                metalness={0.58}
-                roughness={0.2}
-                emissive="#1d4ed8"
-                emissiveIntensity={solarGlow}
-              />
+
+          {/* Non-overlapping 4-sided parapet walls (N/S full width, E/W between) */}
+          {(
+            [
+              { pos: [0, roofTop + 0.17, upperD / 2 - 0.11], size: [upperW, 0.34, 0.22] },
+              { pos: [0, roofTop + 0.17, -upperD / 2 + 0.11], size: [upperW, 0.34, 0.22] },
+              {
+                pos: [-upperW / 2 + 0.11, roofTop + 0.17, 0],
+                size: [0.22, 0.34, Math.max(0.2, upperD - 0.44)],
+              },
+              {
+                pos: [upperW / 2 - 0.11, roofTop + 0.17, 0],
+                size: [0.22, 0.34, Math.max(0.2, upperD - 0.44)],
+              },
+            ] as Array<{ pos: [number, number, number]; size: [number, number, number] }>
+          ).map((wall, wi) => (
+            <mesh key={wi} position={wall.pos} castShadow receiveShadow>
+              <boxGeometry args={wall.size} />
+              <meshStandardMaterial color="#f1efe9" roughness={0.62} metalness={0.1} />
             </mesh>
           ))}
+
+          {/* Metallic coping caps along the parapet tops */}
+          {(
+            [
+              { pos: [0, roofTop + 0.35, upperD / 2 - 0.11], size: [upperW, 0.06, 0.26] },
+              { pos: [0, roofTop + 0.35, -upperD / 2 + 0.11], size: [upperW, 0.06, 0.26] },
+              {
+                pos: [-upperW / 2 + 0.11, roofTop + 0.35, 0],
+                size: [0.26, 0.06, Math.max(0.2, upperD - 0.48)],
+              },
+              {
+                pos: [upperW / 2 - 0.11, roofTop + 0.35, 0],
+                size: [0.26, 0.06, Math.max(0.2, upperD - 0.48)],
+              },
+            ] as Array<{ pos: [number, number, number]; size: [number, number, number] }>
+          ).map((cap, ci) => (
+            <mesh key={ci} position={cap.pos} castShadow>
+              <boxGeometry args={cap.size} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.55} roughness={0.32} />
+            </mesh>
+          ))}
+
+          {/* Tilted monocrystalline rooftop solar arrays on aluminum racks */}
+          {[-2.4, 0, 2.4].map((rz, ri) => (
+            <group key={ri} position={[0, roofTop, rz]}>
+              {[-(podiumW - 2.4) * 0.36, 0, (podiumW - 2.4) * 0.36].map((rx, xi) => (
+                <group key={xi} position={[rx, 0, 0]}>
+                  {/* Aluminum base ballast rail */}
+                  <mesh position={[0, 0.04, 0]} castShadow receiveShadow>
+                    <boxGeometry args={[0.07, 0.08, 1.18]} />
+                    <meshStandardMaterial color="#e2e8f0" metalness={0.6} roughness={0.32} />
+                  </mesh>
+                  {/* Rear mounting stanchion leg */}
+                  <mesh position={[0, 0.29, -0.52]} castShadow>
+                    <boxGeometry args={[0.06, 0.58, 0.06]} />
+                    <meshStandardMaterial color="#e2e8f0" metalness={0.6} roughness={0.32} />
+                  </mesh>
+                  {/* Front mounting stanchion leg */}
+                  <mesh position={[0, 0.12, 0.52]} castShadow>
+                    <boxGeometry args={[0.06, 0.24, 0.06]} />
+                    <meshStandardMaterial color="#e2e8f0" metalness={0.6} roughness={0.32} />
+                  </mesh>
+                </group>
+              ))}
+              <mesh position={[0, 0.4, 0]} rotation={[0.32, 0, 0]} castShadow>
+                <boxGeometry args={[podiumW - 2.4, 0.08, 1.85]} />
+                <meshStandardMaterial
+                  map={solarTex}
+                  metalness={0.58}
+                  roughness={0.2}
+                  emissive="#1d4ed8"
+                  emissiveIntensity={solarGlow}
+                />
+              </mesh>
+            </group>
+          ))}
+
+          {/* Rooftop mechanical penthouse / HVAC enclosure on the north edge */}
+          <group position={[2.0, roofTop, -(upperD / 2) + 1.0]}>
+            <mesh position={[0, 0.5, 0]} castShadow receiveShadow>
+              <boxGeometry args={[3.2, 1.0, 1.3]} />
+              <meshStandardMaterial color="#e5e3dc" roughness={0.62} metalness={0.15} />
+            </mesh>
+            <mesh position={[0, 1.03, 0]} castShadow>
+              <boxGeometry args={[3.34, 0.08, 1.42]} />
+              <meshStandardMaterial color="#efede7" roughness={0.55} metalness={0.2} />
+            </mesh>
+            {[0.18, 0.38, 0.58, 0.78].map((ly, li) => (
+              <mesh key={li} position={[0, ly, 0.66]}>
+                <boxGeometry args={[2.6, 0.06, 0.02]} />
+                <meshStandardMaterial color="#64748b" roughness={0.5} metalness={0.4} />
+              </mesh>
+            ))}
+            <mesh position={[0.9, 1.12, 0]} castShadow>
+              <cylinderGeometry args={[0.3, 0.32, 0.1, 24]} />
+              <meshStandardMaterial color="#94a3b8" metalness={0.55} roughness={0.45} />
+            </mesh>
+          </group>
         </group>
       ) : null}
 
@@ -696,7 +1029,7 @@ export function FacilityBuilding3D(props: FacilityBuilding3DProps) {
           <Canvas
             shadows
             camera={{ position: [14, 12.5, 16], fov: 42 }}
-            dpr={[1, 2]}
+            dpr={[1.5, 2.5]}
             gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
           >
             <SingleBuildingScene {...props} viewMode={viewMode} />

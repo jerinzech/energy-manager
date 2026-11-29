@@ -18,6 +18,9 @@ coverage/
 # Local review & scratch artifacts
 .impeccable/
 docs/
+.herdr-brief-*.md
+.herdr-*.md
+.herdr/
 
 # Logs
 *.log

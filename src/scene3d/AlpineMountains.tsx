@@ -21,52 +21,64 @@ interface RangeSpec {
   rockHigh: string;
 }
 
-// Crisp high-resolution Grenoble alpine amphitheater (Chartreuse, Belledonne, Vercors)
+// Crisp high-resolution perimeter alpine rim framing the open Grenoble valley basin
 const RANGES: RangeSpec[] = [
-  // North: Chartreuse limestone massif rising cleanly behind the hillside solar farm
+  // North edge: Chartreuse limestone massif towering over the valley's north rim
   {
     id: 'chartreuse',
     axis: 'x',
-    length: 420,
-    depth: 84,
-    center: [0, -108],
-    maxHeight: 58,
+    length: 640,
+    depth: 130,
+    center: [0, -215],
+    maxHeight: 82,
     seed: 1.7,
     rockLow: '#a3acb8',
     rockHigh: '#c4cbd4',
   },
-  // East / Northeast: Belledonne snow-capped alpine chain
+  // East edge: Belledonne snow-capped alpine chain along the eastern rim
   {
     id: 'belledonne',
     axis: 'z',
-    length: 250,
-    depth: 66,
-    center: [106, -16],
-    maxHeight: 56,
+    length: 600,
+    depth: 130,
+    center: [215, -10],
+    maxHeight: 86,
     seed: 4.3,
     rockLow: '#9ea7b4',
     rockHigh: '#bfc7d1',
   },
-  // West: Vercors limestone escarpment across the Isere river
+  // West edge: Vercors limestone escarpment along the western rim
   {
     id: 'vercors',
     axis: 'z',
-    length: 245,
-    depth: 64,
-    center: [-108, -14],
-    maxHeight: 45,
+    length: 600,
+    depth: 130,
+    center: [-225, -10],
+    maxHeight: 74,
     seed: 7.9,
     rockLow: '#aab2bd',
     rockHigh: '#c9cfd8',
+  },
+  // South edge: Oisans frontal massif closing the valley basin's south rim
+  {
+    id: 'oisans',
+    axis: 'x',
+    length: 640,
+    depth: 110,
+    center: [0, 225],
+    maxHeight: 54,
+    seed: 11.3,
+    rockLow: '#a5aeb9',
+    rockHigh: '#c7ced7',
   },
 ];
 
 /** Multi-octave ridged alpine noise with faceted limestone crests. */
 function ridgedMultiOctave(u: number, v: number, seed: number): number {
-  const warpX = Math.sin(u * 0.042 + seed) * 1.4 + Math.cos(v * 0.055 - seed) * 1.1;
-  const warpZ = Math.cos(u * 0.038 - seed) * 1.4 + Math.sin(v * 0.048 + seed) * 1.1;
-  const px = u * 0.045 + warpX * 0.38;
-  const pz = v * 0.058 + warpZ * 0.38;
+  const warpX = Math.sin(u * 0.024 + seed) * 1.4 + Math.cos(v * 0.026 - seed) * 1.1;
+  const warpZ = Math.cos(u * 0.022 - seed) * 1.4 + Math.sin(v * 0.020 + seed) * 1.1;
+  const px = u * 0.022 + warpX * 0.36;
+  const pz = v * 0.028 + warpZ * 0.36;
 
   let sum = 0;
   let amp = 0.56;
@@ -88,14 +100,9 @@ function ridgedMultiOctave(u: number, v: number, seed: number): number {
   return sum / norm;
 }
 
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
-}
-
 function buildRangeGeometry(spec: RangeSpec, isCold: boolean): THREE.BufferGeometry {
-  const segLen = 190;
-  const segDepth = 44;
+  const segLen = 260;
+  const segDepth = 64;
   const geo = new THREE.PlaneGeometry(spec.length, spec.depth, segLen, segDepth);
   geo.rotateX(-Math.PI / 2);
 
@@ -111,7 +118,7 @@ function buildRangeGeometry(spec: RangeSpec, isCold: boolean): THREE.BufferGeome
   const snowPeak = new THREE.Color('#ffffff');
   const tmpColor = new THREE.Color();
 
-  const snowline = isCold ? 12 : 16;
+  const snowline = isCold ? 22 : 31;
 
   for (let i = 0; i < pos.count; i++) {
     const lx = pos.getX(i);
@@ -129,43 +136,37 @@ function buildRangeGeometry(spec: RangeSpec, isCold: boolean): THREE.BufferGeome
 
     const uNorm = lx / (spec.length * 0.5);
     const vNorm = lz / (spec.depth * 0.5);
-    const depthBell = Math.max(0, Math.cos(vNorm * Math.PI * 0.5));
-    const endTaper = Math.max(0, Math.min(1, (1 - Math.abs(uNorm)) * 3.4));
+    const skirtNoise =
+      Math.sin(lx * 0.032 + spec.seed) * 0.14 +
+      Math.cos(lx * 0.075 - spec.seed * 1.9) * 0.08;
+    const vShifted = Math.min(1, Math.abs(vNorm) + Math.max(0, skirtNoise));
+    const depthBell = Math.max(0, Math.cos(vShifted * Math.PI * 0.5));
+    const endTaper = Math.max(0, Math.min(1, (1 - Math.abs(uNorm)) * 2.6));
 
     const ridge = ridgedMultiOctave(lx, lz, spec.seed);
     const crestBoost = 0.4 + 0.9 * Math.pow(ridge, 1.08);
-    const rawH = spec.maxHeight * Math.pow(depthBell, 0.78) * endTaper * crestBoost;
-    let y = depthBell < 0.03 || endTaper < 0.03 ? -0.35 : rawH - 0.35;
-
-    if (spec.id === 'chartreuse') {
-      const inX = smoothstep(-30, -12, wx) * (1 - smoothstep(80, 98, wx));
-      const inZ = 1 - smoothstep(-98, -85, wz);
-      const cut = inX * inZ;
-      if (cut > 0.001) {
-        const bermCap = Math.max(-0.35, ((-51 - wz) / 3.5) * 1.9 - 1.6);
-        y = THREE.MathUtils.lerp(y, Math.min(y, bermCap), cut);
-      }
-    }
+    const rawH = spec.maxHeight * Math.pow(depthBell, 1.32) * endTaper * crestBoost;
+    const y = depthBell < 0.03 || endTaper < 0.03 ? -0.35 : rawH - 0.35;
 
     pos.setXYZ(i, wx, y, wz);
 
     const noiseShift = (ridge - 0.5) * 2.0;
     const hColor = y + noiseShift;
 
-    if (y < 9.5) {
-      const t = Math.max(0, Math.min(1, y / 9.5));
+    if (y < 15) {
+      const t = Math.max(0, Math.min(1, y / 15));
       tmpColor.lerpColors(pineLow, pineHigh, t);
-      if (y > 7.0) {
-        tmpColor.lerp(rockLow, ((y - 7.0) / 2.5) * 0.5);
+      if (y > 10.5) {
+        tmpColor.lerp(rockLow, ((y - 10.5) / 4.5) * 0.5);
       }
     } else if (hColor < snowline) {
-      const t = Math.max(0, Math.min(1, (hColor - 9.5) / Math.max(1, snowline - 9.5)));
+      const t = Math.max(0, Math.min(1, (hColor - 15) / Math.max(1, snowline - 15)));
       tmpColor.lerpColors(rockLow, rockHigh, t);
     } else {
-      const t = Math.max(0, Math.min(1, (hColor - snowline) / 4.2));
+      const t = Math.max(0, Math.min(1, (hColor - snowline) / 7.0));
       tmpColor.lerpColors(snowShadow, snowPeak, t);
-      if (y < snowline + 1.0) {
-        tmpColor.lerp(rockHigh, Math.max(0, 1 - (y - snowline) / 1.0) * 0.22);
+      if (y < snowline + 1.6) {
+        tmpColor.lerp(rockHigh, Math.max(0, 1 - (y - snowline) / 1.6) * 0.22);
       }
     }
 
@@ -181,7 +182,8 @@ function buildRangeGeometry(spec: RangeSpec, isCold: boolean): THREE.BufferGeome
 
 /**
  * High-resolution 3D sculpted Grenoble Alps valley panorama in Apple Maps
- * topographic styling (Chartreuse, Belledonne, Vercors).
+ * topographic styling — perimeter rim ranges (Chartreuse, Belledonne,
+ * Vercors, Oisans) framing the open valley basin.
  */
 export function AlpineMountains({ mode, scenario }: AlpineMountainsProps) {
   const isCold = scenario === 'cold';

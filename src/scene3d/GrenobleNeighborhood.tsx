@@ -151,7 +151,7 @@ function Streetlamps({
       {LAMP_POSITIONS.map(([lx, lz], i) => (
         <group key={i} position={[lx, 0, lz]}>
           <mesh position={[0, 1.55, 0]} castShadow>
-            <cylinderGeometry args={[0.04, 0.06, 3.1, 6]} />
+            <cylinderGeometry args={[0.04, 0.06, 3.1, 12]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.65} roughness={0.35} />
           </mesh>
           <mesh position={[0, 3.08, 0.2]}>
@@ -252,7 +252,7 @@ function goalFor(preset: CameraPreset, focus: HqSiteSummary | null): CameraGoal 
     return { pos: new THREE.Vector3(20, 15, 25), tgt: new THREE.Vector3(0, 2, 2) };
   }
   if (preset === 'alpine') {
-    return { pos: new THREE.Vector3(2, 27, 16), tgt: new THREE.Vector3(34, 9, -68) };
+    return { pos: new THREE.Vector3(14, 18, -10), tgt: new THREE.Vector3(38, 6, -84) };
   }
   if (preset === 'focus' && focus) {
     const L = focus.layout;
@@ -261,7 +261,7 @@ function goalFor(preset: CameraPreset, focus: HqSiteSummary | null): CameraGoal 
       tgt: new THREE.Vector3(L.x, L.h * 0.45, L.z),
     };
   }
-  return { pos: new THREE.Vector3(4, 46, 76), tgt: new THREE.Vector3(6, 4, -12) };
+  return { pos: new THREE.Vector3(4, 36, 84), tgt: new THREE.Vector3(6, 8, -16) };
 }
 
 function CameraController({
@@ -533,8 +533,8 @@ function getSkySun(slot: number, scenario: ScenarioKey) {
     hemi: (isCloudy ? 0.95 : 1.15) * (0.6 + 0.4 * daylight),
     hemiSky: isCold ? '#e0f2fe' : '#eaf3fc',
     fogColor,
-    fogNear: isCloudy ? 260 : 320,
-    fogFar: isCloudy ? 620 : 840,
+    fogNear: isCloudy ? 320 : 420,
+    fogFar: isCloudy ? 850 : 1200,
   };
 }
 
@@ -572,7 +572,7 @@ function NeighborhoodScene({
       {wireframe ? (
         <>
           <color attach="background" args={[C.void]} />
-          <fog attach="fog" args={[C.void, 280, 680]} />
+          <fog attach="fog" args={[C.void, 440, 1100]} />
           <hemisphereLight args={['#38bdf8', '#090d16', 0.45]} />
           <ambientLight args={['#1e293b', 0.65]} />
           <directionalLight position={sun.position} intensity={0.7} color="#bae6fd" />
@@ -589,7 +589,7 @@ function NeighborhoodScene({
             mieCoefficient={data.scenario === 'cloudy' ? 0.01 : 0.003}
             mieDirectionalG={0.8}
           />
-          <Environment resolution={256} frames={1}>
+          <Environment resolution={512} frames={1}>
             <Lightformer
               form="rect"
               intensity={1.7}
@@ -623,15 +623,16 @@ function NeighborhoodScene({
             intensity={sun.intensity}
             color={sun.color}
             castShadow
-            shadow-mapSize-width={2048}
-            shadow-mapSize-height={2048}
+            shadow-mapSize-width={4096}
+            shadow-mapSize-height={4096}
             shadow-camera-left={-98}
             shadow-camera-right={98}
             shadow-camera-top={98}
             shadow-camera-bottom={-98}
             shadow-camera-near={10}
             shadow-camera-far={360}
-            shadow-bias={-0.0004}
+            shadow-normalBias={0.03}
+            shadow-bias={-0.00025}
           />
         </>
       )}
@@ -643,7 +644,7 @@ function NeighborhoodScene({
         position={[0, 0, 0]}
         receiveShadow={!wireframe}
       >
-        <planeGeometry args={[800, 800]} />
+        <planeGeometry args={[760, 760]} />
         {wireframe ? (
           <meshBasicMaterial color={C.void} />
         ) : (
@@ -680,7 +681,7 @@ function NeighborhoodScene({
       {/* High-Resolution Grenoble Alps Valley Panorama */}
       <AlpineMountains mode={visualMode} scenario={data.scenario} />
 
-      {/* Terraced Mountain-Side Solar Power Generation Farm + Collector Relay */}
+      {/* Ground-Mounted Valley Solar Park + Collector Relay */}
       <MountainSolarFarm
         visualMode={visualMode}
         totalSolarKw={totalSolarKw}
@@ -785,13 +786,13 @@ export function GrenobleNeighborhood(props: GrenobleNeighborhoodProps) {
       <div className="relative z-0 h-full w-full">
         <Canvas
           shadows
-          camera={{ position: [4, 46, 76], fov: 44, far: 1800 }}
-          dpr={[1, 2]}
+          camera={{ position: [4, 36, 84], fov: 44, far: 2200 }}
+          dpr={[1.5, 2.5]}
           gl={{
             antialias: true,
             powerPreference: 'high-performance',
             toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.05,
+            toneMappingExposure: 1.08,
           }}
           style={{ width: '100%', height: '100%' }}
         >

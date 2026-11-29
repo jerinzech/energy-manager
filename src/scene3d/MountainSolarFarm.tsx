@@ -12,45 +12,57 @@ export interface MountainSolarFarmProps {
   serverOnline?: boolean;
 }
 
-/** Collector relay kiosk at the foot of the hillside solar farm. */
+/** Collector relay kiosk on the south edge of the ground-mounted solar park. */
 export const SOLAR_FARM_RELAY_POS: [number, number, number] = [38, 0, -49];
 
-interface TerraceRow {
+interface ArrayRow {
   rowIdx: number;
   z: number;
   baseY: number;
-  cols: number;
-  width: number;
   benches: Array<{ x: number; baseY: number; z: number }>;
 }
 
-const TERRACE_ROWS: TerraceRow[] = Array.from({ length: 10 }, (_, rowIdx) => {
-  const z = -53 - rowIdx * 3.5;
-  const baseY = 0.7 + rowIdx * 1.9;
-  const cols = rowIdx < 7 ? 11 : rowIdx < 9 ? 10 : 9;
-  const pitch = 7.8;
-  const startX = 34 - ((cols - 1) * pitch) / 2;
-  const benches = Array.from({ length: cols }, (_, ci) => ({
-    x: startX + ci * pitch,
+/**
+ * 10 flat ground-level array rows (rowIdx 0..9, z ∈ [-89.2, -55]), each with
+ * 10 south-facing PV tables split around the central access aisle at x = 38 —
+ * five west-wing columns and five east-wing columns — for 100 ground-mounted
+ * PV tables in total, all sitting at baseY = 0.12.
+ */
+const ARRAY_ROWS: ArrayRow[] = Array.from({ length: 10 }, (_, rowIdx) => {
+  const z = -55 - rowIdx * 3.8;
+  const baseY = 0.12;
+  const west = Array.from({ length: 5 }, (_, ci) => ({
+    x: 38 - 4.8 - ci * 7.6,
     baseY,
     z,
   }));
-  return {
-    rowIdx,
-    z,
+  const east = Array.from({ length: 5 }, (_, ci) => ({
+    x: 38 + 4.8 + ci * 7.6,
     baseY,
-    cols,
-    width: cols * pitch + 3.5,
-    benches,
-  };
+    z,
+  }));
+  return { rowIdx, z, baseY, benches: [...west, ...east] };
 });
 
-const ALL_BENCHES = TERRACE_ROWS.flatMap((row) => row.benches);
+const ALL_BENCHES = ARRAY_ROWS.flatMap((row) => row.benches);
 
-const HILLSIDE_SPINE_WAYPOINTS: THREE.Vector3[] = [
-  new THREE.Vector3(38, 18.2, -84.5),
-  new THREE.Vector3(38, 1.0, -53),
-  new THREE.Vector3(38, 0.4, -49),
+/** Ground-level collector bus running down the central aisle to the relay. */
+const GROUND_SPINE_WAYPOINTS: THREE.Vector3[] = [
+  new THREE.Vector3(38, 0.3, -89.2),
+  new THREE.Vector3(38, 0.3, -49),
+];
+
+/**
+ * Low concrete/steel perimeter curb segments around the compound pad
+ * (x center, z center, x size, z size). The two south segments leave a 6m
+ * access opening centered at x = 38, leading straight to the relay kiosk.
+ */
+const CURB_SEGMENTS: Array<[number, number, number, number]> = [
+  [38, -92.1, 84, 0.35], // north border
+  [-4, -72.1, 0.35, 40], // west border
+  [80, -72.1, 0.35, 40], // east border
+  [15.5, -52.1, 39, 0.35], // south-west segment (opening x ∈ [35, 41])
+  [60.5, -52.1, 39, 0.35], // south-east segment
 ];
 
 function sampleSegmentPath(
@@ -66,7 +78,7 @@ function sampleSegmentPath(
 }
 
 /**
- * Animated neon pulse orbs carrying harvested PV power down the hillside
+ * Animated neon pulse orbs carrying harvested PV power along the ground-level
  * collector bus into the Collector Relay Station at [38, 0, -49].
  */
 function CollectorPulseOrb({
@@ -86,13 +98,13 @@ function CollectorPulseOrb({
     if (serverOnline) {
       tRef.current = (tRef.current + delta * 0.28) % 1;
     }
-    sampleSegmentPath(HILLSIDE_SPINE_WAYPOINTS, tRef.current, pos);
+    sampleSegmentPath(GROUND_SPINE_WAYPOINTS, tRef.current, pos);
     mesh.position.copy(pos);
     mesh.scale.setScalar(serverOnline ? 1 + 0.18 * Math.sin(tRef.current * Math.PI * 6) : 0.55);
   });
 
   return (
-    <mesh ref={ref} position={[38, 18.2, -84.5]}>
+    <mesh ref={ref} position={[38, 0.3, -89.2]}>
       <sphereGeometry args={[0.38, 12, 10]} />
       <meshBasicMaterial
         color={serverOnline ? '#00ff88' : '#64748b'}
@@ -105,9 +117,10 @@ function CollectorPulseOrb({
 }
 
 /**
- * Monumental 10-terrace alpine photovoltaic generation farm carved into the
- * south-facing Chartreuse foothill amphitheater (~106 solar array tables),
- * feeding green collector buses into the relay kiosk at [38, 0, -49].
+ * Ground-mounted utility-scale Grenoble Solar Park — 100 south-facing PV
+ * tables in 10 flat rows on a curbed gravel compound pad in the valley
+ * (x ∈ [-4, 80], z ∈ [-92.1, -52.1]), feeding green collector buses into
+ * the relay kiosk at [38, 0, -49].
  */
 export function MountainSolarFarm({
   visualMode = 'realistic',
@@ -122,29 +135,27 @@ export function MountainSolarFarm({
   const framesRef = useRef<THREE.InstancedMesh>(null);
   const panelsRef = useRef<THREE.InstancedMesh>(null);
 
-  const slopeGeo = useMemo(() => new THREE.BoxGeometry(92, 3.8, 40), []);
-  const postGeo = useMemo(() => new THREE.CylinderGeometry(0.08, 0.1, 1.05, 6), []);
-  const frameGeo = useMemo(() => new THREE.BoxGeometry(7.0, 0.08, 3.0), []);
-  const panelGeo = useMemo(() => new THREE.BoxGeometry(6.75, 0.1, 2.8), []);
+  const postGeo = useMemo(() => new THREE.CylinderGeometry(0.08, 0.1, 0.95, 6), []);
+  const frameGeo = useMemo(() => new THREE.BoxGeometry(6.8, 0.08, 2.9), []);
+  const panelGeo = useMemo(() => new THREE.BoxGeometry(6.55, 0.1, 2.7), []);
 
   useEffect(
     () => () => {
-      slopeGeo.dispose();
       postGeo.dispose();
       frameGeo.dispose();
       panelGeo.dispose();
     },
-    [slopeGeo, frameGeo, panelGeo, postGeo],
+    [frameGeo, panelGeo, postGeo],
   );
 
   useLayoutEffect(() => {
     const dummy = new THREE.Object3D();
-    const tiltEuler = new THREE.Euler(0.56, 0, 0);
+    const tiltEuler = new THREE.Euler(0.46, 0, 0);
 
     ALL_BENCHES.forEach((bench, bi) => {
       if (postsRef.current) {
         [-2.35, 2.35].forEach((px, pi) => {
-          dummy.position.set(bench.x + px, bench.baseY + 0.48, bench.z);
+          dummy.position.set(bench.x + px, bench.baseY + 0.45, bench.z);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
@@ -153,7 +164,7 @@ export function MountainSolarFarm({
       }
 
       if (framesRef.current) {
-        dummy.position.set(bench.x, bench.baseY + 1.0, bench.z);
+        dummy.position.set(bench.x, bench.baseY + 0.95, bench.z);
         dummy.rotation.copy(tiltEuler);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -161,7 +172,7 @@ export function MountainSolarFarm({
       }
 
       if (panelsRef.current) {
-        dummy.position.set(bench.x, bench.baseY + 1.03, bench.z + 0.01);
+        dummy.position.set(bench.x, bench.baseY + 0.98, bench.z + 0.01);
         dummy.rotation.copy(tiltEuler);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -181,36 +192,44 @@ export function MountainSolarFarm({
 
   return (
     <group>
-      {/* Sage-green alpine foothill berm supporting all 10 solar terraces */}
-      {!wireframe && (
-        <mesh
-          position={[34, 7.9, -68.75]}
-          rotation={[0.497, 0, 0]}
-          geometry={slopeGeo}
-          receiveShadow
-          castShadow
-        >
-          <meshStandardMaterial color="#84a97b" roughness={0.92} metalness={0.02} />
-        </mesh>
-      )}
+      {/* Flat gravel compound pad for the ground-mounted utility solar park */}
+      <mesh position={[38, 0.06, -72.1]} receiveShadow={!wireframe}>
+        <boxGeometry args={[84, 0.12, 40]} />
+        {wireframe ? (
+          <meshBasicMaterial color="#0b1120" />
+        ) : (
+          <meshStandardMaterial map={gravelTex} roughness={0.9} metalness={0.04} />
+        )}
+      </mesh>
 
-      {/* 10 Stepped limestone & gravel access terraces */}
-      {TERRACE_ROWS.map((row) => (
+      {/* Low concrete/steel perimeter curb with a 6m access opening at x = 38 */}
+      {CURB_SEGMENTS.map(([cx, cz, sx, sz], i) => (
         <mesh
-          key={row.rowIdx}
-          position={[34, row.baseY - 0.18, row.z]}
+          key={i}
+          position={[cx, 0.26, cz]}
+          castShadow={!wireframe}
           receiveShadow={!wireframe}
         >
-          <boxGeometry args={[row.width, 0.42, 3.1]} />
+          <boxGeometry args={[sx, 0.28, sz]} />
           {wireframe ? (
             <meshBasicMaterial color="#0b1120" />
           ) : (
-            <meshStandardMaterial map={gravelTex} roughness={0.9} metalness={0.04} />
+            <meshStandardMaterial color="#94a3b8" metalness={0.45} roughness={0.5} />
           )}
         </mesh>
       ))}
 
-      {/* Instanced stanchion posts (~212 posts) */}
+      {/* Subtle central north-south paved access lane down the park's middle */}
+      <mesh position={[38, 0.125, -72.1]} receiveShadow={!wireframe}>
+        <boxGeometry args={[2.6, 0.02, 40]} />
+        {wireframe ? (
+          <meshBasicMaterial color="#0b1120" />
+        ) : (
+          <meshStandardMaterial color="#475569" roughness={0.85} metalness={0.05} />
+        )}
+      </mesh>
+
+      {/* Instanced stanchion posts (200 posts) */}
       <instancedMesh
         ref={postsRef}
         args={[postGeo, undefined, ALL_BENCHES.length * 2]}
@@ -223,7 +242,7 @@ export function MountainSolarFarm({
         />
       </instancedMesh>
 
-      {/* Instanced brushed-aluminum PV frames (106 tables) */}
+      {/* Instanced brushed-aluminum PV frames (100 tables) */}
       <instancedMesh
         ref={framesRef}
         args={[frameGeo, undefined, ALL_BENCHES.length]}
@@ -238,7 +257,7 @@ export function MountainSolarFarm({
         />
       </instancedMesh>
 
-      {/* Instanced cobalt-blue monocrystalline photovoltaic panel surfaces (106 tables) */}
+      {/* Instanced cobalt-blue monocrystalline photovoltaic panel surfaces (100 tables) */}
       <instancedMesh
         key={wireframe ? 'farm-pv-w' : 'farm-pv-r'}
         ref={panelsRef}
@@ -259,33 +278,35 @@ export function MountainSolarFarm({
         )}
       </instancedMesh>
 
-      {/* Hillside glowing green collector bus conduits into the relay substation */}
+      {/* Ground-level glowing green collector bus conduits into the relay substation */}
       <Line
         points={[
-          [38, 18.2, -84.5],
-          [38, 1.0, -53],
-          [38, 0.4, -49],
+          [38, 0.24, -89.2],
+          [38, 0.24, -49],
         ]}
         color={serverOnline ? '#00ff88' : '#64748b'}
         lineWidth={2.5}
         transparent
         opacity={serverOnline ? 0.9 : 0.35}
       />
-      <Line
-        points={[
-          [-4, 1.05, -52.2],
-          [72, 1.05, -52.2],
-        ]}
-        color={serverOnline ? '#00ff88' : '#64748b'}
-        lineWidth={2.0}
-        transparent
-        opacity={serverOnline ? 0.85 : 0.3}
-      />
+      {[-55, -72.1, -89.2].map((z) => (
+        <Line
+          key={z}
+          points={[
+            [2.8, 0.22, z],
+            [73.2, 0.22, z],
+          ]}
+          color={serverOnline ? '#00ff88' : '#64748b'}
+          lineWidth={2.0}
+          transparent
+          opacity={serverOnline ? 0.85 : 0.3}
+        />
+      ))}
       {[0, 0.25, 0.5, 0.75].map((offset) => (
         <CollectorPulseOrb key={offset} offset={offset} serverOnline={serverOnline} />
       ))}
 
-      {/* Upgraded Hillside Solar Collector Relay Station at [38, 0, -49] */}
+      {/* Ground-Mounted Solar Park Collector Relay Station at [38, 0, -49] */}
       <group position={SOLAR_FARM_RELAY_POS}>
         <mesh position={[0, 0.09, 0]} receiveShadow={!wireframe}>
           <boxGeometry args={[9.6, 0.18, 5.0]} />
@@ -327,8 +348,8 @@ export function MountainSolarFarm({
         ))}
       </group>
 
-      {/* Clean Apple Maps-style landmark badge above the solar terrace crest */}
-      <Html position={[34, 21.8, -80]} center zIndexRange={[1, 0]}>
+      {/* Clean Apple Maps-style landmark badge above the solar park */}
+      <Html position={[38, 4.6, -72]} center zIndexRange={[1, 0]}>
         <div className="pointer-events-none inline-flex select-none items-center gap-2 whitespace-nowrap rounded-full border border-black/[0.08] bg-white/95 px-3 py-1 text-[11px] font-semibold text-[#111827] shadow-md backdrop-blur-md">
           <span
             className="h-2 w-2 rounded-full"
@@ -336,8 +357,8 @@ export function MountainSolarFarm({
           />
           <span>
             {serverOnline
-              ? `Chartreuse Solar Farm · +${farmOutputKw} kW`
-              : 'Chartreuse Solar Farm · Standby'}
+              ? `Grenoble Solar Park · +${farmOutputKw} kW`
+              : 'Grenoble Solar Park · Standby'}
           </span>
         </div>
       </Html>
