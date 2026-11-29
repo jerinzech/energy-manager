@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "grid-sense-grenoble",
+  "name": "energy-manager",
   "compatibility_date": "2025-02-01",
   "main": "worker/index.ts",
   "assets": {

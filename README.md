@@ -88,7 +88,7 @@ npm run build
 
 ## Deploying to Cloudflare Workers
 
-Configured in `wrangler.jsonc` (`name: "grid-sense-grenoble"`) using SQLite-backed Durable Objects (`new_sqlite_classes: ["NeighborhoodRoom"]`), compatible with the **Cloudflare Workers Free plan**.
+Configured in `wrangler.jsonc` (`name: "energy-manager"`) using SQLite-backed Durable Objects (`new_sqlite_classes: ["NeighborhoodRoom"]`), compatible with the **Cloudflare Workers Free plan**.
 
 1. Authenticate with Cloudflare:
    ```bash
@@ -99,7 +99,7 @@ Configured in `wrangler.jsonc` (`name: "grid-sense-grenoble"`) using SQLite-back
    npm run deploy
    ```
 3. Open your live deployment with a shared room name (e.g., `?room=gem-live`):
-   - `https://grid-sense-grenoble.<your-subdomain>.workers.dev/?room=gem-live`
-   - `https://grid-sense-grenoble.<your-subdomain>.workers.dev/switchboard?room=gem-live`
-   - `https://grid-sense-grenoble.<your-subdomain>.workers.dev/sites/alptech-hq?room=gem-live`
-   - `https://grid-sense-grenoble.<your-subdomain>.workers.dev/map?room=gem-live&mode=realistic`
+   - `https://energy-manager.<your-subdomain>.workers.dev/?room=gem-live`
+   - `https://energy-manager.<your-subdomain>.workers.dev/switchboard?room=gem-live`
+   - `https://energy-manager.<your-subdomain>.workers.dev/sites/alptech-hq?room=gem-live`
+   - `https://energy-manager.<your-subdomain>.workers.dev/map?room=gem-live&mode=realistic`
