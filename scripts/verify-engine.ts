@@ -14,6 +14,7 @@ import {
   createInitialRoomState,
   getSwitchboardSuggestions,
 } from '../src/engine';
+import type { RoomState } from '../src/engine';
 
 function assertEqual(actual: unknown, expected: unknown, message?: string): void {
   if (!Object.is(actual, expected)) {
@@ -278,7 +279,7 @@ check('SITE_SET_ONLINE isolates and re-energizes a building', () => {
   const beforeSummary = before.sites.find((site) => site.id === 'alptech-hq');
   assertOk(beforeSummary, 'missing alptech-hq summary');
   assertEqual(beforeSummary.online, true);
-  assertEqual(beforeSummary.currentKw, 412);
+  assertOk(beforeSummary.currentKw > 0, 'expected a live load before isolation');
 
   const isolated = applyAction(initial, {
     type: 'SITE_SET_ONLINE',
@@ -325,7 +326,7 @@ check('SITE_SET_ONLINE isolates and re-energizes a building', () => {
   const onSummary = on.sites.find((site) => site.id === 'alptech-hq');
   assertOk(onSummary, 'missing alptech-hq summary after re-energize');
   assertEqual(onSummary.online, true);
-  assertEqual(onSummary.currentKw, 412);
+  assertEqual(onSummary.currentKw, beforeSummary.currentKw);
   assertEqual(on.substation.currentKw, before.substation.currentKw);
   assertEqual(on.totals.currentKw, before.totals.currentKw);
   assertEqual(on.totals.dailySavingEur, before.totals.dailySavingEur);
@@ -360,12 +361,14 @@ check('SET_SERVER_ONLINE parks the clock in standby', () => {
 });
 
 // 8. Agentic electricity routing, guardian holds and targeted notifications.
-check('RUN_AGENT_CYCLE reroutes alptech-hq and notifies only that building', () => {
-  const initial = createInitialRoomState('verify-agent');
-  assertEqual(initial.agenticRouting, true);
-  assertEqual(initial.notifications.length, 0);
+check('RUN_AGENT_CYCLE reroutes the campus cleanly from baseline (incl. vercors-control)', () => {
+  const baseline: RoomState = {
+    ...applyAction(createInitialRoomState('verify-agent'), { type: 'RESET_ALL' }),
+    notifications: [],
+  };
+  assertEqual(baseline.agenticRouting, true);
 
-  const routed = applyAction(initial, { type: 'RUN_AGENT_CYCLE' });
+  const routed = applyAction(baseline, { type: 'RUN_AGENT_CYCLE' });
   const alptech = routed.sites['alptech-hq'];
   assertEqual(alptech.optimized, true);
   assertEqual(alptech.planStatus, 'PENDING');
@@ -392,10 +395,18 @@ check('RUN_AGENT_CYCLE reroutes alptech-hq and notifies only that building', () 
   assertOk(sim.peakKw <= 340, `optimized peak ${sim.peakKw} kW exceeds 340 kW`);
   assertOk(sim.peakKw < 412, `peak was not rerouted: ${sim.peakKw} kW`);
 
-  // The AI-free control building is never touched and never notified.
-  assertEqual(routed.sites['vercors-control'].aiEnabled, false);
-  assertEqual(routed.sites['vercors-control'].optimized, false);
-  assertEqual(buildSiteSnapshot(routed, 'vercors-control').notifications.length, 0);
+  // vercors-control is AI-enabled by default and is routed cleanly as well.
+  const vercors = routed.sites['vercors-control'];
+  assertEqual(vercors.aiEnabled, true);
+  assertEqual(vercors.optimized, true);
+  assertEqual(vercors.failSafe, false);
+  assertEqual(vercors.planStatus, 'MODIFIED');
+  const vercorsSnap = buildSiteSnapshot(routed, 'vercors-control');
+  assertOk(vercorsSnap.notifications.length > 0, 'vercors-control was not routed');
+  const vercorsNotification = vercorsSnap.notifications[vercorsSnap.notifications.length - 1];
+  assertEqual(vercorsNotification.agentName, 'Solar Arbitrage Agent');
+  assertEqual(vercorsNotification.severity, 'info');
+  assertEqual(vercorsNotification.requiresApproval, false);
 
   const hq = buildHqSnapshot(routed);
   assertEqual(hq.agenticRouting, true);
@@ -406,7 +417,7 @@ check('RUN_AGENT_CYCLE reroutes alptech-hq and notifies only that building', () 
   assertOk(alptechSummary, 'missing alptech-hq summary');
   assertOk(vercorsSummary, 'missing vercors-control summary');
   assertEqual(alptechSummary.unreadNotifications, 1);
-  assertEqual(vercorsSummary.unreadNotifications, 0);
+  assertEqual(vercorsSummary.unreadNotifications, 1);
 
   // A second cycle is idempotent: the unread notification is not duplicated.
   const rerun = applyAction(routed, { type: 'RUN_AGENT_CYCLE' });
@@ -417,8 +428,11 @@ check('RUN_AGENT_CYCLE reroutes alptech-hq and notifies only that building', () 
 });
 
 check('RUN_AGENT_CYCLE can target a single building', () => {
-  const initial = createInitialRoomState('verify-agent-target');
-  const routed = applyAction(initial, {
+  const baseline: RoomState = {
+    ...applyAction(createInitialRoomState('verify-agent-target'), { type: 'RESET_ALL' }),
+    notifications: [],
+  };
+  const routed = applyAction(baseline, {
     type: 'RUN_AGENT_CYCLE',
     siteId: 'alptech-hq',
   });
@@ -429,7 +443,11 @@ check('RUN_AGENT_CYCLE can target a single building', () => {
 });
 
 check('guardian agent holds infeasible reroutes for manager review', () => {
-  const state = applyAction(createInitialRoomState('verify-guardian'), {
+  const baseline: RoomState = {
+    ...applyAction(createInitialRoomState('verify-guardian'), { type: 'RESET_ALL' }),
+    notifications: [],
+  };
+  const state = applyAction(baseline, {
     type: 'SET_SCENARIO',
     scenario: 'unexpected',
   });
@@ -444,7 +462,11 @@ check('guardian agent holds infeasible reroutes for manager review', () => {
 });
 
 check('ACK_NOTIFICATION and SITE_APPROVE acknowledge building notifications', () => {
-  let state = applyAction(createInitialRoomState('verify-ack'), {
+  let state: RoomState = {
+    ...applyAction(createInitialRoomState('verify-ack'), { type: 'RESET_ALL' }),
+    notifications: [],
+  };
+  state = applyAction(state, {
     type: 'RUN_AGENT_CYCLE',
   });
   const notification = buildSiteSnapshot(state, 'alptech-hq').notifications.at(-1);
@@ -463,7 +485,11 @@ check('ACK_NOTIFICATION and SITE_APPROVE acknowledge building notifications', ()
   assertEqual(hq.sites.find((site) => site.id === 'alptech-hq')?.unreadNotifications, 0);
 
   // Approving a plan closes every remaining open notification for the site.
-  state = applyAction(createInitialRoomState('verify-ack-approve'), {
+  state = {
+    ...applyAction(createInitialRoomState('verify-ack-approve'), { type: 'RESET_ALL' }),
+    notifications: [],
+  };
+  state = applyAction(state, {
     type: 'RUN_AGENT_CYCLE',
   });
   const openBefore = state.notifications.filter(
@@ -481,14 +507,21 @@ check('ACK_NOTIFICATION and SITE_APPROVE acknowledge building notifications', ()
 });
 
 check('SET_SCENARIO auto-triggers the agentic cycle only when routing is enabled', () => {
-  let state = createInitialRoomState('verify-auto-cycle');
+  let state: RoomState = {
+    ...applyAction(createInitialRoomState('verify-auto-cycle'), { type: 'RESET_ALL' }),
+    notifications: [],
+  };
   state = applyAction(state, { type: 'SET_SCENARIO', scenario: 'unexpected' });
   const snap = buildSiteSnapshot(state, 'alptech-hq');
   assertEqual(snap.scenario, 'unexpected');
   assertOk(snap.notifications.length > 0, 'auto-cycle produced no notification');
   assertEqual(state.sites['alptech-hq'].optimized, true);
 
-  let off = applyAction(createInitialRoomState('verify-auto-off'), {
+  let off: RoomState = {
+    ...applyAction(createInitialRoomState('verify-auto-off'), { type: 'RESET_ALL' }),
+    notifications: [],
+  };
+  off = applyAction(off, {
     type: 'SET_AGENTIC_ROUTING',
     enabled: false,
   });
@@ -502,7 +535,9 @@ check('SET_SCENARIO auto-triggers the agentic cycle only when routing is enabled
 });
 
 check('SITE_SET_SELL_TO_GRID exports surplus power cleanly with GDPR isolation', () => {
-  let state = createInitialRoomState('verify-sell-to-grid');
+  let state: RoomState = applyAction(createInitialRoomState('verify-sell-to-grid'), {
+    type: 'RESET_ALL',
+  });
   const before = buildSiteSnapshot(state, 'alptech-hq').sim.current;
   assertEqual(before.exportKw, 0);
 
@@ -578,6 +613,165 @@ check('facility ESG export is strictly single-building and includes previous/nex
   assertOk(esgCsv.includes('AlpTech Innovation HQ'), 'ESG CSV missing own building name');
   assertOk(esgCsv.includes('PREVIOUS DAY ACTUAL VS NEXT-DAY PREDICTION'), 'ESG CSV missing daily report');
   assertOk(esgCsv.includes('Scope 2') && esgCsv.includes('CO2'), 'ESG CSV missing Scope 2 / CO2 metrics');
+  for (const other of SITES.filter((s) => s.id !== 'alptech-hq')) {
+    assertOk(!esgCsv.includes(other.id), `ESG CSV leaked other site ID: ${other.id}`);
+    assertOk(!esgCsv.includes(other.name), `ESG CSV leaked other site name: ${other.name}`);
+  }
+});
+
+// 22. Agentic boot state & seeded building-level marketplace orders.
+check('initial room boots all 5 buildings agentically with seeded marketplace trades', () => {
+  const state = createInitialRoomState('verify-agentic-boot');
+  for (const site of SITES) {
+    const control = state.sites[site.id];
+    assertEqual(control.aiEnabled, true, `${site.id} should boot AI-enabled`);
+    assertEqual(control.optimized, true, `${site.id} should boot optimized`);
+    assertEqual(control.sellToGrid, true, `${site.id} should boot selling to the grid`);
+    assertEqual(control.online, true, `${site.id} should boot online`);
+    assertEqual(control.autoTradeLimitEur, 120, `${site.id} default autonomous trade limit`);
+  }
+
+  assertEqual(state.trades.length, SITES.length * 3);
+  assertOk(
+    state.trades.some((t) => t.status === 'AUTO_APPROVED'),
+    'missing seeded AUTO_APPROVED trade',
+  );
+  assertOk(
+    state.trades.some((t) => t.status === 'AUTO_REJECTED'),
+    'missing seeded AUTO_REJECTED trade',
+  );
+  const pending = state.trades.filter((t) => t.status === 'PENDING');
+  assertEqual(pending.length, SITES.length, 'expected one over-limit PENDING block per building');
+  assertOk(
+    pending.every((t) => t.amountEur > t.limitEur),
+    'PENDING trades must exceed the autonomous limit',
+  );
+
+  const hq = buildHqSnapshot(state);
+  assertEqual(hq.trades.length, SITES.length * 3);
+  for (const site of hq.sites) {
+    assertEqual(site.autoTradeLimitEur, 120, `${site.id} HQ trade limit`);
+    assertEqual(site.pendingTradeCount, 1, `${site.id} pendingTradeCount`);
+    assertEqual(site.autoApprovedTrades, 1, `${site.id} autoApprovedTrades`);
+    assertEqual(site.autoRejectedTrades, 1, `${site.id} autoRejectedTrades`);
+    assertEqual(site.unreadNotifications, 1, `${site.id} unread trade approval notice`);
+  }
+  const hqJson = JSON.stringify(hq);
+  assertOk(!hqJson.includes('EV-01'), 'HQ snapshot leaked EV-01');
+  assertOk(!hqJson.includes('allocKw'), 'HQ snapshot leaked allocKw');
+});
+
+// 23. Marketplace manager controls: TRADE_APPROVE, TRADE_REJECT & limit promotion.
+check('TRADE_APPROVE, TRADE_REJECT and SITE_SET_TRADE_LIMIT manage pending orders', () => {
+  let state = createInitialRoomState('verify-trades');
+
+  const pendingAlptech = state.trades.find(
+    (t) => t.siteId === 'alptech-hq' && t.status === 'PENDING',
+  );
+  assertOk(pendingAlptech, 'missing seeded PENDING trade for alptech-hq');
+  state = applyAction(state, {
+    type: 'TRADE_APPROVE',
+    siteId: 'alptech-hq',
+    tradeId: pendingAlptech.id,
+  });
+  const approved = state.trades.find((t) => t.id === pendingAlptech.id);
+  assertOk(approved, 'approved trade disappeared');
+  assertEqual(approved.status, 'APPROVED');
+  assertEqual(approved.decidedBy, 'Facility Manager');
+  assertEqual(state.auditLog.at(-1)?.action, 'TRADE_APPROVE');
+  assertOk(
+    state.auditLog.at(-1)?.message.includes('APPROVED'),
+    'TRADE_APPROVE audit message missing',
+  );
+  const hqApproved = buildHqSnapshot(state);
+  assertEqual(
+    hqApproved.sites.find((s) => s.id === 'alptech-hq')?.pendingTradeCount,
+    0,
+  );
+  assertEqual(
+    hqApproved.sites.find((s) => s.id === 'alptech-hq')?.unreadNotifications,
+    0,
+  );
+
+  const pendingIsere = state.trades.find(
+    (t) => t.siteId === 'isere-rd' && t.status === 'PENDING',
+  );
+  assertOk(pendingIsere, 'missing seeded PENDING trade for isere-rd');
+  state = applyAction(state, {
+    type: 'TRADE_REJECT',
+    siteId: 'isere-rd',
+    tradeId: pendingIsere.id,
+  });
+  const rejected = state.trades.find((t) => t.id === pendingIsere.id);
+  assertOk(rejected, 'rejected trade disappeared');
+  assertEqual(rejected.status, 'REJECTED');
+  assertEqual(rejected.decidedBy, 'Facility Manager');
+  assertEqual(state.auditLog.at(-1)?.action, 'TRADE_REJECT');
+
+  // Raising the limit above a pending block auto-promotes it to AUTO_APPROVED.
+  const pendingDauphine = state.trades.find(
+    (t) => t.siteId === 'dauphine-cloud' && t.status === 'PENDING',
+  );
+  assertOk(pendingDauphine, 'missing seeded PENDING trade for dauphine-cloud');
+  state = applyAction(state, {
+    type: 'SITE_SET_TRADE_LIMIT',
+    siteId: 'dauphine-cloud',
+    limitEur: pendingDauphine.amountEur,
+  });
+  const promoted = state.trades.find((t) => t.id === pendingDauphine.id);
+  assertOk(promoted, 'promoted trade disappeared');
+  assertEqual(promoted.status, 'AUTO_APPROVED');
+  assertEqual(promoted.limitEur, pendingDauphine.amountEur);
+  assertEqual(state.sites['dauphine-cloud'].autoTradeLimitEur, pendingDauphine.amountEur);
+  const hqPromoted = buildHqSnapshot(state);
+  assertEqual(
+    hqPromoted.sites.find((s) => s.id === 'dauphine-cloud')?.pendingTradeCount,
+    0,
+  );
+  assertEqual(
+    hqPromoted.sites.find((s) => s.id === 'dauphine-cloud')?.unreadNotifications,
+    0,
+  );
+
+  // The autonomous limit clamps to the 25–500 EUR guardrail.
+  const clamped = applyAction(state, {
+    type: 'SITE_SET_TRADE_LIMIT',
+    siteId: 'chartreuse-annex',
+    limitEur: 999,
+  });
+  assertEqual(clamped.sites['chartreuse-annex'].autoTradeLimitEur, 500);
+});
+
+// 24. Marketplace + 2.5% commission exports stay 100% GDPR-clean.
+check('HQ & facility CSV exports carry marketplace trades and the 2.5% commission GDPR-clean', () => {
+  const state = createInitialRoomState('verify-marketplace-csv');
+  const hq = buildHqSnapshot(state);
+  assertEqual(hq.trades.length, SITES.length * 3);
+
+  const hqJson = JSON.stringify(hq);
+  assertOk(!hqJson.includes('allocKw'), 'HQ snapshot leaked allocKw');
+  assertOk(!hqJson.includes('"vehicles"'), 'HQ snapshot leaked vehicles');
+  assertOk(!hqJson.includes('EV-01'), 'HQ snapshot leaked EV-01');
+
+  const csv = buildAnalyticsReportCsv(hq);
+  assertOk(
+    csv.includes('Platform Commission (2.5% of Saved)'),
+    'HQ CSV missing the Platform Commission (2.5% of Saved) section',
+  );
+  assertOk(!csv.includes('allocKw'), 'HQ CSV leaked allocKw');
+  assertOk(!csv.includes('EV-01'), 'HQ CSV leaked EV-01');
+
+  const siteSnap = buildSiteSnapshot(state, 'alptech-hq');
+  assertEqual(siteSnap.trades.length, 3, 'site snapshot trades must be tenant-filtered');
+  assertOk(
+    siteSnap.trades.every((t) => t.siteId === 'alptech-hq'),
+    'site snapshot leaked other buildings',
+  );
+  const esgCsv = buildFacilityEsgCsv(siteSnap);
+  assertOk(
+    esgCsv.includes('MARKETPLACE_TRADES_SUMMARY'),
+    'facility ESG CSV missing MARKETPLACE_TRADES_SUMMARY',
+  );
   for (const other of SITES.filter((s) => s.id !== 'alptech-hq')) {
     assertOk(!esgCsv.includes(other.id), `ESG CSV leaked other site ID: ${other.id}`);
     assertOk(!esgCsv.includes(other.name), `ESG CSV leaked other site name: ${other.name}`);

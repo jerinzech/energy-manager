@@ -4,8 +4,9 @@ import type {
   HqSnapshot,
   SiteId,
   SiteSnapshot,
+  TradeStatus,
 } from './types';
-import { DT, round1 } from './time';
+import { DT, round1, round2 } from './time';
 
 export type TimeframeRange = '1D' | '1W' | '1M' | '1Y' | 'MAX';
 export type CarChargeState = 'charging' | 'stopped' | 'completed' | 'idle';
@@ -76,6 +77,12 @@ export interface EnergyExchangeEntry {
   counterparty: string;
   kwh: number;
   amountEur: number;
+  /** Live marketplace lifecycle of this entry. */
+  status: TradeStatus;
+  decidedBy: string;
+  rateEurPerKwh: number;
+  limitEur: number;
+  reason: string;
 }
 
 export interface PortfolioAnalytics {
@@ -187,6 +194,12 @@ export interface ParkingTerminal {
   departure: string | null;
   windowLabel: string | null;
   explanation: string | null;
+  /** Rounded share of this session's energy served by rooftop solar (0 when idle). */
+  solarSharePct: number;
+  /** Estimated minutes to target at the current draw (0 when completed/idle). */
+  estMinutesLeft: number;
+  /** Net estimated session cost in EUR after the solar share offset. */
+  estSessionCostEur: number;
 }
 
 export interface FacilityDaySnapshot {
@@ -304,9 +317,7 @@ function estimateSiteDailyRow(site: HqSiteSummary, serverOnline: boolean): Build
   const moneyGeneratedEur = effectiveOn
     ? round1(site.sellToGrid ? site.dailyExportRevenueEur : soldKwh * 0.14)
     : 0;
-  const moneySavedEur = effectiveOn
-    ? round1(Math.max(0, site.dailySavingEur - (site.sellToGrid ? site.dailyExportRevenueEur : 0)))
-    : 0;
+  const moneySavedEur = effectiveOn ? round1(Math.max(0, site.dailySavingEur)) : 0;
 
   return {
     id: site.id,
@@ -327,37 +338,92 @@ function estimateSiteDailyRow(site: HqSiteSummary, serverOnline: boolean): Build
   };
 }
 
-function scaleBuildingRow(
-  row: BuildingAnalyticsRow,
-  multiplier: number,
-  unit: 'kWh' | 'MWh',
-): BuildingAnalyticsRow {
-  const div = unit === 'MWh' ? 1000 : 1;
-  const moneySavedEur = Math.round(row.moneySavedEur * multiplier);
-  const moneyGeneratedEur = Math.round(row.moneyGeneratedEur * multiplier);
-  return {
-    ...row,
-    energyUnit: unit,
-    generatedKwh:
-      unit === 'MWh'
-        ? round1((row.generatedKwh * multiplier) / div)
-        : Math.round(row.generatedKwh * multiplier),
-    savedKwh:
-      unit === 'MWh'
-        ? round1((row.savedKwh * multiplier) / div)
-        : Math.round(row.savedKwh * multiplier),
-    soldKwh:
-      unit === 'MWh'
-        ? round1((row.soldKwh * multiplier) / div)
-        : Math.round(row.soldKwh * multiplier),
-    boughtKwh:
-      unit === 'MWh'
-        ? round1((row.boughtKwh * multiplier) / div)
-        : Math.round(row.boughtKwh * multiplier),
-    moneySavedEur,
-    moneyGeneratedEur,
-    netValueEur: moneySavedEur + moneyGeneratedEur,
+/**
+ * Reconciles the per-building rows of a longer timeframe against the
+ * portfolio period summary so the Detailed Stats columns sum exactly to the
+ * Master Analytics totals. Each summary total is split across the buildings
+ * proportionally to their share of the daily activity (equal weights when
+ * the daily total is zero); the minor rounding remainder lands on the
+ * highest-share online building. `boughtKwh` keeps its own clean range
+ * multiplier because bought energy is not part of the summary reconciliation.
+ */
+function reconcileBuildingsToSummary(
+  rows: BuildingAnalyticsRow[],
+  summary: PortfolioPeriodSummary,
+  rangeMultiplierForBought: number,
+): BuildingAnalyticsRow[] {
+  if (rows.length === 0) return rows;
+
+  const energyUnit = summary.energyUnit;
+  // Energy totals carry one decimal in MWh mode; money totals stay integer.
+  const energyScale = energyUnit === 'MWh' ? 10 : 1;
+
+  const shares = rows.map(
+    (row) =>
+      Math.max(
+        0,
+        row.generatedKwh +
+          row.savedKwh +
+          row.soldKwh +
+          row.moneySavedEur +
+          row.moneyGeneratedEur,
+      ),
+  );
+
+  // Remainders land on the highest-share online building (or the highest
+  // share overall when every building is offline).
+  let remainderIdx = 0;
+  let bestShare = -1;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i].online && shares[i] > bestShare) {
+      bestShare = shares[i];
+      remainderIdx = i;
+    }
+  }
+  if (bestShare < 0) {
+    for (let i = 0; i < rows.length; i += 1) {
+      if (shares[i] > bestShare) {
+        bestShare = shares[i];
+        remainderIdx = i;
+      }
+    }
+  }
+
+  /** Proportional split of a scaled total with the remainder dumped on the
+   *  highest-share online building so the column sums back exactly. */
+  const distribute = (total: number, scale: number): number[] => {
+    const scaledTotal = Math.round(total * scale);
+    if (scaledTotal <= 0) return rows.map(() => 0);
+    const shareSum = shares.reduce((a, b) => a + b, 0);
+    const out =
+      shareSum > 0
+        ? shares.map((share) => Math.floor((scaledTotal * share) / shareSum))
+        : rows.map(() => Math.floor(scaledTotal / rows.length));
+    const remainder = scaledTotal - out.reduce((a, b) => a + b, 0);
+    if (remainder > 0) out[remainderIdx] += remainder;
+    return out.map((value) => value / scale);
   };
+
+  const generatedShares = distribute(summary.generated, energyScale);
+  const savedShares = distribute(summary.saved, energyScale);
+  const soldShares = distribute(summary.sold, energyScale);
+  const moneySavedShares = distribute(summary.moneySavedEur, 1);
+  const moneyGeneratedShares = distribute(summary.moneyGeneratedEur, 1);
+
+  return rows.map((row, idx) => ({
+    ...row,
+    energyUnit,
+    generatedKwh: generatedShares[idx],
+    savedKwh: savedShares[idx],
+    soldKwh: soldShares[idx],
+    moneySavedEur: moneySavedShares[idx],
+    moneyGeneratedEur: moneyGeneratedShares[idx],
+    netValueEur: Math.round(moneySavedShares[idx] + moneyGeneratedShares[idx]),
+    boughtKwh:
+      energyUnit === 'MWh'
+        ? round1((row.boughtKwh * rangeMultiplierForBought) / 1000)
+        : Math.round(row.boughtKwh * rangeMultiplierForBought),
+  }));
 }
 
 /**
@@ -602,10 +668,10 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
 
   const byBuildingByRange: Record<TimeframeRange, BuildingAnalyticsRow[]> = {
     '1D': byBuilding,
-    '1W': byBuilding.map((row) => scaleBuildingRow(row, 6.4, 'kWh')),
-    '1M': byBuilding.map((row) => scaleBuildingRow(row, 28.5, 'kWh')),
-    '1Y': byBuilding.map((row) => scaleBuildingRow(row, 342, 'MWh')),
-    MAX: byBuilding.map((row) => scaleBuildingRow(row, 685, 'MWh')),
+    '1W': reconcileBuildingsToSummary(byBuilding, summaryByRange['1W'], 6.4),
+    '1M': reconcileBuildingsToSummary(byBuilding, summaryByRange['1M'], 28.5),
+    '1Y': reconcileBuildingsToSummary(byBuilding, summaryByRange['1Y'], 342),
+    MAX: reconcileBuildingsToSummary(byBuilding, summaryByRange.MAX, 685),
   };
 
   const exchangeTemplates: Array<{
@@ -629,7 +695,31 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
   ];
 
   const baseClockMin = 6 * 60 + hq.clock.slot * 15;
-  const exchangeLedger: EnergyExchangeEntry[] = exchangeTemplates.map((tpl, idx) => {
+
+  // Live building-level marketplace orders first: the ledger surfaces the
+  // agents' AUTO_APPROVED / AUTO_REJECTED / PENDING decisions and any manager
+  // APPROVED / REJECTED overrides ahead of the ambient template history.
+  const liveTradeEntries: EnergyExchangeEntry[] = (hq.trades ?? []).map((trade) => {
+    const siteRow = byBuilding.find((b) => b.id === trade.siteId);
+    return {
+      id: trade.id,
+      time: trade.at,
+      siteId: trade.siteId,
+      siteName: siteRow?.name ?? trade.siteId,
+      shortSiteName: SHORT_SITE_NAMES[trade.siteId] ?? trade.siteId,
+      direction: trade.direction === 'SELL' ? 'Sold to' : 'Bought from',
+      counterparty: trade.counterparty,
+      kwh: trade.kwh,
+      amountEur: trade.amountEur,
+      status: trade.status,
+      decidedBy: trade.decidedBy,
+      rateEurPerKwh: trade.rateEurPerKwh,
+      limitEur: trade.limitEur,
+      reason: trade.reason,
+    };
+  });
+
+  const templateEntries: EnergyExchangeEntry[] = exchangeTemplates.map((tpl, idx) => {
     const siteRow = byBuilding.find((b) => b.id === tpl.siteId);
     const boost = tpl.direction === 'Sold to' && siteRow?.sellToGrid ? 1.35 : 1.0;
     const kwh = Math.max(8, Math.round(tpl.kwhBase * boost));
@@ -648,8 +738,18 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
       counterparty: tpl.counterparty,
       kwh,
       amountEur,
+      status: 'AUTO_APPROVED',
+      decidedBy: tpl.direction === 'Sold to' ? 'Solar Arbitrage Agent' : 'Grid Routing Agent',
+      rateEurPerKwh: tpl.rate,
+      limitEur: 120,
+      reason:
+        tpl.direction === 'Sold to'
+          ? 'Rooftop PV surplus exported within the €120 autonomous trading limit.'
+          : 'Off-peak / arbitrage block purchase within the €120 autonomous trading limit.',
     };
   });
+
+  const exchangeLedger: EnergyExchangeEntry[] = [...liveTradeEntries, ...templateEntries];
 
   return {
     totals: {
@@ -679,6 +779,9 @@ export function buildPortfolioAnalytics(hq: HqSnapshot): PortfolioAnalytics {
   };
 }
 
+/** Platform commission: 2.5% of the customer's saved energy costs. */
+export const PLATFORM_COMMISSION_RATE = 0.025;
+
 /** Builds a GDPR-clean CSV export covering 2-year, per-building, and ledger stats. */
 export function buildAnalyticsReportCsv(hq: HqSnapshot): string {
   const analytics = buildPortfolioAnalytics(hq);
@@ -695,14 +798,15 @@ export function buildAnalyticsReportCsv(hq: HqSnapshot): string {
   lines.push(`Energy Sold,${analytics.totals.soldKwhToday} kWh,${analytics.totals.twoYearSoldMwh} MWh`);
   lines.push(`Money Saved,EUR ${analytics.totals.moneySavedTodayEur},EUR ${analytics.totals.twoYearMoneySavedEur}`);
   lines.push(`Money Generated (Sold),EUR ${analytics.totals.moneyGeneratedTodayEur},EUR ${analytics.totals.twoYearMoneyGeneratedEur}`);
+  lines.push(`Platform Commission (2.5% of Saved),EUR ${(analytics.totals.moneySavedTodayEur * PLATFORM_COMMISSION_RATE).toFixed(2)},EUR ${(analytics.totals.twoYearMoneySavedEur * PLATFORM_COMMISSION_RATE).toFixed(2)}`);
   lines.push(`Incidents,${analytics.totals.activeIncidents} active,${analytics.totals.twoYearIncidents} total (${analytics.totals.resolvedIncidents} resolved)`);
   lines.push('');
 
   lines.push('BY BUILDING (DAILY)');
-  lines.push('Building,Status,Generated (kWh),Saved (kWh),Sold (kWh),Bought (kWh),Money Saved (EUR),Money Sold (EUR),Net Value (EUR)');
+  lines.push('Building,Status,Generated (kWh),Saved (kWh),Sold (kWh),Bought (kWh),Money Saved (EUR),Money Sold (EUR),Net Value (EUR),Platform Fee 2.5% (EUR)');
   for (const b of analytics.byBuilding) {
     lines.push(
-      `"${b.name}",${!b.online ? 'Offline' : b.breaching ? 'Over Limit' : 'Nominal'},${b.generatedKwh},${b.savedKwh},${b.soldKwh},${b.boughtKwh},${b.moneySavedEur},${b.moneyGeneratedEur},${b.netValueEur}`,
+      `"${b.name}",${!b.online ? 'Offline' : b.breaching ? 'Over Limit' : 'Nominal'},${b.generatedKwh},${b.savedKwh},${b.soldKwh},${b.boughtKwh},${b.moneySavedEur},${b.moneyGeneratedEur},${b.netValueEur},${(b.moneySavedEur * PLATFORM_COMMISSION_RATE).toFixed(2)}`,
     );
   }
   lines.push('');
@@ -1187,6 +1291,9 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
         departure: null,
         windowLabel: null,
         explanation: energized ? 'Open bay — ready for next arrival.' : 'Building supply isolated.',
+        solarSharePct: 0,
+        estMinutesLeft: 0,
+        estSessionCostEur: 0,
       };
     }
 
@@ -1220,6 +1327,13 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
         departure: vehicle.dep,
         windowLabel: vehicle.windowLabel,
         explanation: 'Stopped charging — building supply isolated.',
+        solarSharePct: Math.round(vehicle.solarSharePct),
+        estMinutesLeft: 0,
+        estSessionCostEur: round2(
+          vehicle.needKwh *
+            (state.optimized ? 0.18 : 0.22) *
+            (1 - vehicle.solarSharePct / 100),
+        ),
       };
     }
 
@@ -1239,6 +1353,16 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
       : chargeState === 'charging'
         ? 'charging'
         : 'scheduled';
+
+    const solarSharePct = Math.round(vehicle.solarSharePct);
+    const remainingKwh = Math.max(0, round1(vehicle.needKwh - deliveredSoFar));
+    const estMinutesLeft =
+      chargeState === 'charging' && liveKw > 0.05
+        ? Math.max(1, Math.round((remainingKwh / liveKw) * 60))
+        : 0;
+    const estSessionCostEur = round2(
+      vehicle.needKwh * (state.optimized ? 0.18 : 0.22) * (1 - vehicle.solarSharePct / 100),
+    );
 
     return {
       terminalId: `T-${pad}`,
@@ -1263,6 +1387,9 @@ export function buildFacilityTelemetry(snap: SiteSnapshot): FacilityTelemetry {
           : chargeState === 'stopped'
             ? `Stopped charging (0 kW) — scheduled window ${vehicle.windowLabel}.`
             : vehicle.explanation,
+      solarSharePct,
+      estMinutesLeft,
+      estSessionCostEur,
     };
   });
 
@@ -1516,6 +1643,36 @@ export function buildFacilityEsgCsv(snap: SiteSnapshot): string {
       `${pt.label},${pt.savedKwh},${pt.generatedKwh},${pt.soldKwh},${estHrScope2},${state.aiEnabled && state.optimized ? 'Optimized' : 'Baseline'}`,
     );
   }
+  lines.push('');
+
+  // Strictly single-building marketplace summary: only snap.site and
+  // snap.trades (already tenant-filtered to this siteId) are touched — no
+  // other building's ID or name ever appears below.
+  const ownTrades = snap.trades ?? [];
+  const executedTrades = ownTrades.filter(
+    (t) => t.status === 'APPROVED' || t.status === 'AUTO_APPROVED',
+  );
+  const marketplaceBoughtKwh = executedTrades
+    .filter((t) => t.direction === 'BUY')
+    .reduce((sum, t) => sum + t.kwh, 0);
+  const marketplaceSolarSoldKwh = executedTrades
+    .filter((t) => t.direction === 'SELL')
+    .reduce((sum, t) => sum + t.kwh, 0);
+  const autoApprovedTrades = ownTrades.filter((t) => t.status === 'AUTO_APPROVED').length;
+  const autoRejectedTrades = ownTrades.filter((t) => t.status === 'AUTO_REJECTED').length;
+  const managerApprovedTrades = ownTrades.filter((t) => t.status === 'APPROVED').length;
+  const pendingTrades = ownTrades.filter((t) => t.status === 'PENDING').length;
+  const exportedSolarAvoidedKg = round1(marketplaceSolarSoldKwh * MARGINAL_OFFSET);
+
+  lines.push('MARKETPLACE_TRADES_SUMMARY (OWN BUILDING ONLY)');
+  lines.push(`Facility,"${site.name}",${site.id}`);
+  lines.push(`Bought (executed trades),${marketplaceBoughtKwh} kWh`);
+  lines.push(`Rooftop Solar Sold (executed trades),${marketplaceSolarSoldKwh} kWh`);
+  lines.push(`Auto-Approved Trades,${autoApprovedTrades}`);
+  lines.push(`Auto-Rejected Trades,${autoRejectedTrades}`);
+  lines.push(`Manager-Approved Trades,${managerApprovedTrades}`);
+  lines.push(`Pending Trades,${pendingTrades}`);
+  lines.push(`Exported Solar Avoided,${exportedSolarAvoidedKg} kg CO2e`);
 
   return lines.join('\n');
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeft,
   BarChart3,
   BookOpen,
   ChevronDown,
@@ -28,6 +29,12 @@ export interface AppShellProps {
   subtitle?: string;
   headerActions?: ReactNode;
   onOpenDemoGuide?: () => void;
+  /** 'hq' (default) keeps the cross-building navigation bar; 'facility' isolates a single building. */
+  persona?: 'hq' | 'facility';
+  /** Optional URL for the Facility Manager "← Back to HQ" link. */
+  backToHqUrl?: string;
+  /** Pending agent approvals to badge in the HQ nav (falls back to total unread notifications). */
+  pendingApprovalsCount?: number;
   children: ReactNode;
 }
 
@@ -62,6 +69,9 @@ export function AppShell({
   subtitle,
   headerActions,
   onOpenDemoGuide,
+  persona = 'hq',
+  backToHqUrl,
+  pendingApprovalsCount,
   children,
 }: AppShellProps) {
   const navigate = useNavigate();
@@ -114,6 +124,7 @@ export function AppShell({
   const activeScenario = hqData.scenarios.find((s) => s.key === hqData.scenario);
   const activeBuilding = hqData.sites.find((s) => s.id === activeSiteId);
   const totalUnread = hqData.sites.reduce((sum, s) => sum + (s.unreadNotifications ?? 0), 0);
+  const approvalsCount = pendingApprovalsCount ?? totalUnread;
 
   return (
     <div className="min-h-screen bg-[#f6f7f9] text-[#111827]">
@@ -133,115 +144,163 @@ export function AppShell({
             </span>
           </Link>
 
-          {/* Primary Navigation */}
-          <nav
-            className="flex items-center gap-1 overflow-x-auto sm:overflow-visible"
-            aria-label="Primary navigation"
-          >
-            <Link
-              to={`/${roomQuery}`}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium no-underline transition hover:no-underline ${
-                activeNav === 'hq'
-                  ? 'bg-[#111827] text-white'
-                  : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
-              }`}
+          {/* Primary Navigation — HQ cross-building bar, or a single-building
+              Facility Manager badge in 'facility' persona (never other buildings) */}
+          {persona === 'facility' ? (
+            <nav
+              className="flex min-w-0 flex-1 items-center justify-center"
+              aria-label="Facility navigation"
             >
-              <BarChart3 className="h-3.5 w-3.5" />
-              Analytics
-            </Link>
-
-            <Link
-              to={`/switchboard${roomQuery}`}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium no-underline transition hover:no-underline ${
-                activeNav === 'launcher'
-                  ? 'bg-[#111827] text-white'
-                  : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
-              }`}
+              <div className="inline-flex min-w-0 items-center gap-2 rounded-full border border-black/[0.08] bg-[#f8fafc] px-3.5 py-1.5">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: activeBuilding
+                      ? statusDotColor(activeBuilding, hqData.serverOnline)
+                      : '#9ca3af',
+                  }}
+                />
+                <span className="truncate text-[13px] font-semibold text-[#111827]">
+                  {activeBuilding?.name ?? title}
+                </span>
+                <span className="shrink-0 text-[11.5px] font-medium text-[#6b7280]">
+                  · Facility Manager
+                </span>
+              </div>
+            </nav>
+          ) : (
+            <nav
+              className="flex items-center gap-1 overflow-x-auto sm:overflow-visible"
+              aria-label="Primary navigation"
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              Switchboard
-            </Link>
-
-            {/* Buildings Dropdown */}
-            <div ref={buildingsRef} className="relative">
-              <button
-                type="button"
-                aria-expanded={buildingsOpen}
-                onClick={() => {
-                  setBuildingsOpen((v) => !v);
-                  setControlsOpen(false);
-                }}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                  activeNav === 'site'
+              <Link
+                to={`/${roomQuery}`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium no-underline transition hover:no-underline ${
+                  activeNav === 'hq'
                     ? 'bg-[#111827] text-white'
                     : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
                 }`}
               >
-                <span>
-                  {activeBuilding ? shortCampusLabel(activeBuilding) : 'Buildings'}
-                </span>
-                {totalUnread > 0 && activeNav !== 'site' ? (
-                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#f59e0b]" />
-                ) : null}
-                <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-              </button>
+                <BarChart3 className="h-3.5 w-3.5" />
+                Analytics
+              </Link>
 
-              {buildingsOpen ? (
-                <div className="fixed left-4 right-4 top-[68px] z-50 rounded-2xl border border-black/[0.08] bg-white p-2 shadow-xl sm:absolute sm:left-0 sm:right-auto sm:top-full sm:mt-2 sm:w-72">
-                  <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#6b7280]">
-                    Grenoble Campuses ({hqData.sites.length})
-                  </div>
-                  <div className="space-y-0.5">
-                    {hqData.sites.map((site) => {
-                      const isActive = activeNav === 'site' && activeSiteId === site.id;
-                      const effectiveOn = site.online && hqData.serverOnline;
-                      const dot = statusDotColor(site, hqData.serverOnline);
-                      const isBreach =
-                        effectiveOn && (site.breaching || site.currentKw > site.capKw);
-                      return (
-                        <Link
-                          key={site.id}
-                          to={`/sites/${site.id}${roomQuery}`}
-                          className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px] no-underline transition hover:no-underline ${
-                            isActive
-                              ? 'bg-[#f1f5f9] font-semibold text-[#111827]'
-                              : 'text-[#374151] hover:bg-[#f8fafc]'
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: dot }}
-                            />
-                            <span className="truncate">{site.name}</span>
-                          </span>
-                          <span
-                            className={`shrink-0 font-mono text-[11.5px] tabular-nums ${
-                              !effectiveOn
-                                ? 'text-[#9ca3af]'
-                                : isBreach
-                                  ? 'font-semibold text-[#dc2626]'
-                                  : 'text-[#4b5563]'
+              <Link
+                to={`/switchboard${roomQuery}`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium no-underline transition hover:no-underline ${
+                  activeNav === 'launcher'
+                    ? 'bg-[#111827] text-white'
+                    : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Switchboard
+              </Link>
+
+              {/* Buildings Dropdown */}
+              <div ref={buildingsRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={buildingsOpen}
+                  onClick={() => {
+                    setBuildingsOpen((v) => !v);
+                    setControlsOpen(false);
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
+                    activeNav === 'site'
+                      ? 'bg-[#111827] text-white'
+                      : 'text-[#4b5563] hover:bg-[#f1f5f9] hover:text-[#111827]'
+                  }`}
+                >
+                  <span>
+                    {activeBuilding ? shortCampusLabel(activeBuilding) : 'Buildings'}
+                  </span>
+                  {approvalsCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#fffbeb] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[#b45309]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#f59e0b]" />
+                      {approvalsCount}
+                    </span>
+                  ) : null}
+                  <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                </button>
+
+                {buildingsOpen ? (
+                  <div className="fixed left-4 right-4 top-[68px] z-50 rounded-2xl border border-black/[0.08] bg-white p-2 shadow-xl sm:absolute sm:left-0 sm:right-auto sm:top-full sm:mt-2 sm:w-72">
+                    <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#6b7280]">
+                      Grenoble Campuses ({hqData.sites.length})
+                    </div>
+                    <div className="space-y-0.5">
+                      {hqData.sites.map((site) => {
+                        const isActive = activeNav === 'site' && activeSiteId === site.id;
+                        const effectiveOn = site.online && hqData.serverOnline;
+                        const dot = statusDotColor(site, hqData.serverOnline);
+                        const isBreach =
+                          effectiveOn && (site.breaching || site.currentKw > site.capKw);
+                        return (
+                          <Link
+                            key={site.id}
+                            to={`/sites/${site.id}${roomQuery}&from=hq`}
+                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px] no-underline transition hover:no-underline ${
+                              isActive
+                                ? 'bg-[#f1f5f9] font-semibold text-[#111827]'
+                                : 'text-[#374151] hover:bg-[#f8fafc]'
                             }`}
                           >
-                            {effectiveOn ? `${Math.round(site.currentKw)} kW` : 'Off'}
-                          </span>
-                        </Link>
-                      );
-                    })}
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: dot }}
+                              />
+                              <span className="truncate">{site.name}</span>
+                            </span>
+                            <span
+                              className={`shrink-0 font-mono text-[11.5px] tabular-nums ${
+                                !effectiveOn
+                                  ? 'text-[#9ca3af]'
+                                  : isBreach
+                                    ? 'font-semibold text-[#dc2626]'
+                                    : 'text-[#4b5563]'
+                              }`}
+                            >
+                              {effectiveOn ? `${Math.round(site.currentKw)} kW` : 'Off'}
+                            </span>
+                          </Link>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ) : null}
-            </div>
+                ) : null}
+              </div>
 
-            <Link
-              to={`/map${roomQuery}`}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium text-[#4b5563] no-underline transition hover:bg-[#f1f5f9] hover:text-[#111827] hover:no-underline"
-            >
-              <MapIcon className="h-3.5 w-3.5" />
-              3D Map
-            </Link>
-          </nav>
+              <Link
+                to={`/map${roomQuery}`}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium text-[#4b5563] no-underline transition hover:bg-[#f1f5f9] hover:text-[#111827] hover:no-underline"
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                3D Map
+              </Link>
+            </nav>
+          )}
+
+          {/* Facility Manager: compact 1-click return/switch to HQ (left of the controls pill) */}
+          {persona === 'facility' &&
+            (backToHqUrl ? (
+              <Link
+                to={backToHqUrl}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#4b5563] no-underline transition hover:bg-[#f1f5f9] hover:text-[#111827] hover:no-underline"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to HQ
+              </Link>
+            ) : (
+              <Link
+                to={`/${roomQuery}`}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#4b5563] no-underline transition hover:bg-[#f1f5f9] hover:text-[#111827] hover:no-underline"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                HQ View
+              </Link>
+            ))}
 
           {/* Simulation & Room Controls Popover */}
           <div ref={controlsRef} className="relative shrink-0">

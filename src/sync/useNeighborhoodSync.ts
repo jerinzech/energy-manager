@@ -84,6 +84,7 @@ function normalizeRoomState(value: unknown): RoomState | null {
       ...control,
       online: control.online ?? true,
       sellToGrid: control.sellToGrid ?? false,
+      autoTradeLimitEur: control.autoTradeLimitEur ?? 120,
     };
   }
   return {
@@ -91,6 +92,9 @@ function normalizeRoomState(value: unknown): RoomState | null {
     serverOnline: value.serverOnline ?? true,
     agenticRouting: value.agenticRouting ?? true,
     notifications: Array.isArray(value.notifications) ? value.notifications : [],
+    trades: Array.isArray(value.trades)
+      ? value.trades
+      : createInitialRoomState(value.room).trades,
     sites,
   };
 }

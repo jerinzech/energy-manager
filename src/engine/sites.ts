@@ -212,9 +212,9 @@ export const SITES: SiteConfig[] = [
   siteConfig(
     'vercors-control',
     'Vercors Engineering Hub',
-    'Control (No AI)',
-    true,
+    'Active AI',
     false,
+    true,
     350,
     26,
     34,

@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  TrendingUp,
   X,
   Zap,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import {
   type SavingsPoint,
   type SiteId,
   type TimeframeRange,
+  type TradeStatus,
 } from '../engine';
 import { AppShell } from '../components/AppShell';
 import { DemoGuideDrawer } from '../components/DemoGuideDrawer';
@@ -58,6 +60,9 @@ interface TimelineItem {
   dotColor: string;
   badgeCls: string;
   canApprove: boolean;
+  /** Present when this timeline entry is a decidable marketplace trade. */
+  tradeId?: string;
+  canDecideTrade?: boolean;
 }
 
 function fmtTime(at: string): string {
@@ -159,6 +164,20 @@ function pvStatusBadge(status: 'Active' | 'Low Irradiance' | 'Standby' | 'Offlin
   return 'tag';
 }
 
+/** Tailwind tint for a marketplace trade status pill. */
+function tradeStatusPillCls(status: TradeStatus): string {
+  switch (status) {
+    case 'AUTO_APPROVED':
+    case 'APPROVED':
+      return 'bg-emerald-100 text-emerald-800';
+    case 'AUTO_REJECTED':
+    case 'REJECTED':
+      return 'bg-red-100 text-red-700';
+    default:
+      return 'bg-amber-100 text-amber-800';
+  }
+}
+
 export default function SitePage() {
   const params = useParams<{ siteId?: string }>();
   const [searchParams] = useSearchParams();
@@ -177,6 +196,7 @@ export default function SitePage() {
   const telemetry = useMemo(() => buildFacilityTelemetry(data), [data]);
 
   const initialTab = searchParams.get('tab');
+  const fromHq = searchParams.get('from') === 'hq';
   const [tab, setTab] = useState<WorkspaceTab>(
     initialTab === '3d' || initialTab === 'floors' || initialTab === 'schedule'
       ? initialTab
@@ -245,6 +265,16 @@ export default function SitePage() {
   const unreadNotifications = data.notifications.filter((n) => !n.acknowledged);
   const latestUnread = unreadNotifications[unreadNotifications.length - 1] ?? null;
 
+  // Building-level marketplace ledger (tenant-filtered to this siteId).
+  const trades = data.trades ?? [];
+  const pendingTrades = trades.filter((tr) => tr.status === 'PENDING');
+  const decidedTrades = trades.filter(
+    (tr) => tr.status !== 'PENDING',
+  );
+  const autoApprovedCount = trades.filter((tr) => tr.status === 'AUTO_APPROVED').length;
+  const autoRejectedCount = trades.filter((tr) => tr.status === 'AUTO_REJECTED').length;
+  const pendingTradesCount = pendingTrades.length + unreadNotifications.length;
+
   const timelineItems = useMemo<TimelineItem[]>(() => {
     const notifItems: TimelineItem[] = data.notifications.map((n) => ({
       key: `notif-${n.id}`,
@@ -266,6 +296,44 @@ export default function SitePage() {
       canApprove: !n.acknowledged && n.requiresApproval,
     }));
 
+    // Live building-level marketplace orders become decidable timeline rows.
+    const tradeItems: TimelineItem[] = (data.trades ?? []).map((tr): TimelineItem => {
+      const tradeSummary = `${tr.direction} ${tr.kwh} kWh (€${tr.amountEur}) — ${tr.reason}`;
+      if (tr.status === 'PENDING') {
+        return {
+          key: `trade-${tr.id}`,
+          at: tr.at,
+          actor: 'PENDING',
+          message: `${tr.decidedBy} · ${tradeSummary}`,
+          dotColor: '#f59e0b',
+          badgeCls: 'tag tag-solar',
+          canApprove: false,
+          tradeId: tr.id,
+          canDecideTrade: true,
+        };
+      }
+      if (tr.status === 'AUTO_APPROVED' || tr.status === 'APPROVED') {
+        return {
+          key: `trade-${tr.id}`,
+          at: tr.at,
+          actor: tr.status,
+          message: `${tr.decidedBy} · ${tradeSummary}`,
+          dotColor: '#10b981',
+          badgeCls: 'tag tag-accent',
+          canApprove: false,
+        };
+      }
+      return {
+        key: `trade-${tr.id}`,
+        at: tr.at,
+        actor: tr.status,
+        message: `${tr.decidedBy} · ${tradeSummary}`,
+        dotColor: tr.status === 'REJECTED' ? '#ef4444' : '#64748b',
+        badgeCls: tr.status === 'REJECTED' ? 'tag tag-danger' : 'tag',
+        canApprove: false,
+      };
+    });
+
     const auditItems: TimelineItem[] = data.auditLog.map((a) => ({
       key: `audit-${a.id}`,
       at: a.at,
@@ -276,10 +344,10 @@ export default function SitePage() {
       canApprove: false,
     }));
 
-    return [...notifItems, ...auditItems]
+    return [...notifItems, ...tradeItems, ...auditItems]
       .sort((a, b) => fmtTime(b.at).localeCompare(fmtTime(a.at)))
       .slice(0, 18);
-  }, [data.notifications, data.auditLog]);
+  }, [data.notifications, data.trades, data.auditLog]);
 
   const runDemoStep = (step: number) => {
     setDemoStep(step);
@@ -315,6 +383,9 @@ export default function SitePage() {
       onDispatch={dispatch}
       activeNav="site"
       activeSiteId={siteId}
+      persona="facility"
+      backToHqUrl={fromHq ? `/?room=${encodeURIComponent(room)}` : undefined}
+      pendingApprovalsCount={pendingTradesCount}
       title={site.name}
       subtitle={`${site.role} · Facility Manager`}
       onOpenDemoGuide={() => setDemoOpen(true)}
@@ -783,6 +854,191 @@ export default function SitePage() {
                         />
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                {/* AI Energy Marketplace & Approval Queue */}
+                <div className="card space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="section-title">
+                        <TrendingUp className="h-4 w-4 text-[#4f46e5]" />
+                        AI Energy Marketplace &amp; Approvals
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#6b7280]">
+                        Autonomous agents trade this building&apos;s energy blocks
+                        within your limit — over-limit orders wait for you.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                        Auto-Approved ({autoApprovedCount})
+                      </span>
+                      <span className="rounded-full bg-red-100 px-2.5 py-1 text-[11px] font-semibold text-red-700">
+                        Auto-Rejected ({autoRejectedCount})
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                          pendingTrades.length > 0
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        Pending ({pendingTrades.length})
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Autonomous AI Trade Limit */}
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-[#111827]">
+                          Autonomous AI Trade Limit
+                        </div>
+                        <div className="tnum mt-0.5 text-sm font-semibold text-[#111827]">
+                          €{state.autoTradeLimitEur} / trade (~
+                          {Math.round(state.autoTradeLimitEur / 0.22)} kWh equiv.)
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#6b7280]">€25 – €500</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={25}
+                      max={500}
+                      step={5}
+                      value={state.autoTradeLimitEur}
+                      aria-label="Autonomous AI trade limit in EUR"
+                      onChange={(e) =>
+                        void dispatch({
+                          type: 'SITE_SET_TRADE_LIMIT',
+                          siteId,
+                          limitEur: Number(e.target.value),
+                        })
+                      }
+                      style={{ accentColor: '#10b981' }}
+                      className="mt-3 w-full"
+                    />
+                    <p className="mt-2 text-[11px] leading-relaxed text-[#6b7280]">
+                      Trades at or below limit are automatically approved or rejected by
+                      AI; higher-value trades wait for your approval.
+                    </p>
+                  </div>
+
+                  {/* Pending Manager Approval queue */}
+                  {pendingTrades.length > 0 ? (
+                    <div className="space-y-2.5 rounded-xl border border-amber-300/80 bg-amber-50/80 p-4">
+                      <div className="text-xs font-semibold text-amber-800">
+                        Pending Manager Approval ({pendingTrades.length})
+                      </div>
+                      {pendingTrades.map((tr) => (
+                        <div
+                          key={tr.id}
+                          className="rounded-lg border border-amber-200 bg-white p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                                  tr.direction === 'SELL'
+                                    ? 'bg-teal-100 text-teal-800'
+                                    : 'bg-indigo-100 text-indigo-700'
+                                }`}
+                              >
+                                {tr.direction === 'SELL' ? 'SELL to Grid' : 'BUY from Grid'}
+                              </span>
+                              <span className="text-xs font-medium text-[#111827]">
+                                {tr.counterparty}
+                              </span>
+                            </div>
+                            <span className="tnum font-mono text-xs font-semibold text-amber-900">
+                              {tr.kwh} kWh · €{tr.rateEurPerKwh.toFixed(2)}/kWh · €
+                              {tr.amountEur}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-[11px] leading-relaxed text-[#4b5563]">
+                            {tr.reason}
+                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              className="btn btn-accent !min-h-0 !px-2.5 !py-1 text-[11px]"
+                              onClick={() =>
+                                void dispatch({
+                                  type: 'TRADE_APPROVE',
+                                  siteId,
+                                  tradeId: tr.id,
+                                })
+                              }
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary !min-h-0 !px-2.5 !py-1 text-[11px]"
+                              onClick={() =>
+                                void dispatch({
+                                  type: 'TRADE_REJECT',
+                                  siteId,
+                                  tradeId: tr.id,
+                                })
+                              }
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-[#f8fafc] px-3.5 py-2.5 text-xs text-[#4b5563]">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#10b981]" />
+                      <span>
+                        All over-limit trades reviewed — the agents continue trading
+                        autonomously within your €{state.autoTradeLimitEur} limit.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Recent Marketplace Decisions */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-[#111827]">
+                      Recent Marketplace Decisions
+                    </div>
+                    {decidedTrades.length === 0 ? (
+                      <p className="text-xs text-[#6b7280]">
+                        No completed marketplace decisions for this building yet.
+                      </p>
+                    ) : (
+                      decidedTrades.map((tr) => (
+                        <div
+                          key={tr.id}
+                          className="rounded-lg border border-slate-200/80 bg-slate-50/60 px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${tradeStatusPillCls(tr.status)}`}
+                              >
+                                {tr.status}
+                              </span>
+                              <span className="text-[11px] font-medium text-[#111827]">
+                                {tr.decidedBy}
+                              </span>
+                            </div>
+                            <span className="tnum font-mono text-[11px] text-[#111827]">
+                              {tr.direction} · {tr.counterparty} · €{tr.amountEur}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-[#4b5563]">
+                            {tr.reason}
+                          </p>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
 
@@ -1272,30 +1528,68 @@ export default function SitePage() {
 
             <div className="mt-4 max-h-[560px] overflow-y-auto pl-2">
               <div className="space-y-3.5 border-l border-slate-200 pl-4">
-                {timelineItems.map((item) => (
-                  <div key={item.key} className="relative">
-                    <span
-                      className="absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-white"
-                      style={{ backgroundColor: item.dotColor }}
-                    />
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="tnum font-mono text-[11px] text-[#6b7280]">
-                        {fmtTime(item.at)}
-                      </span>
-                      <span className={item.badgeCls}>{item.actor}</span>
+                {timelineItems.map((item) => {
+                  const decidableTradeId =
+                    item.canDecideTrade && item.tradeId != null ? item.tradeId : null;
+                  return (
+                    <div key={item.key} className="relative">
+                      <span
+                        className="absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-white"
+                        style={{ backgroundColor: item.dotColor }}
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="tnum font-mono text-[11px] text-[#6b7280]">
+                          {fmtTime(item.at)}
+                        </span>
+                        <span className={item.badgeCls}>{item.actor}</span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-[#374151]">
+                        {item.message}
+                      </p>
+                      {item.canApprove ? (
+                        <button
+                          type="button"
+                          className="btn btn-accent mt-2 !min-h-0 !px-2.5 !py-1 text-[11px]"
+                          onClick={() => void dispatch({ type: 'SITE_APPROVE', siteId })}
+                        >
+                          Approve
+                        </button>
+                      ) : null}
+                      {decidableTradeId ? (
+                        <div className="mt-2 flex items-center gap-2">
+                          <button
+                            type="button"
+                            className="btn btn-accent !min-h-0 !px-2.5 !py-1 text-[11px]"
+                            onClick={() =>
+                              void dispatch({
+                                type: 'TRADE_APPROVE',
+                                siteId,
+                                tradeId: decidableTradeId,
+                              })
+                            }
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary !min-h-0 !px-2.5 !py-1 text-[11px]"
+                            onClick={() =>
+                              void dispatch({
+                                type: 'TRADE_REJECT',
+                                siteId,
+                                tradeId: decidableTradeId,
+                              })
+                            }
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Reject
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-[#374151]">{item.message}</p>
-                    {item.canApprove ? (
-                      <button
-                        type="button"
-                        className="btn btn-accent mt-2 !min-h-0 !px-2.5 !py-1 text-[11px]"
-                        onClick={() => void dispatch({ type: 'SITE_APPROVE', siteId })}
-                      >
-                        Approve
-                      </button>
-                    ) : null}
-                  </div>
-                ))}
+                  );
+                })}
                 {timelineItems.length === 0 ? (
                   <p className="text-xs text-[#6b7280]">No building activity recorded yet.</p>
                 ) : null}

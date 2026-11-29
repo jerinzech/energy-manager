@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Bot, Check, Share2, Sparkles, Zap } from 'lucide-react';
+import { AlertTriangle, Bot, Check, RotateCcw, Share2, Sparkles, Zap } from 'lucide-react';
 import {
   getSwitchboardSuggestions,
   type ToggleSuggestion,
@@ -131,6 +131,10 @@ export default function LauncherPage() {
 
   const suggestions = useMemo(() => getSwitchboardSuggestions(data), [data]);
 
+  // Pending over-limit marketplace orders feed the HQ nav approvals pill.
+  const pendingApprovalsCount =
+    data.trades?.filter((t) => t.status === 'PENDING').length ?? 0;
+
   const applySuggestion = (sug: ToggleSuggestion) => {
     if (sug.applyAction) void dispatch(sug.applyAction);
   };
@@ -213,6 +217,7 @@ export default function LauncherPage() {
       activeNav="launcher"
       title="Grid Switchboard"
       subtitle="Live power, AI optimization, and grid-export controls with real-time agentic suggestions"
+      pendingApprovalsCount={pendingApprovalsCount}
       onOpenDemoGuide={() => setDemoOpen(true)}
       headerActions={
         <>
@@ -223,6 +228,14 @@ export default function LauncherPage() {
           >
             <Zap className="h-4 w-4" />
             Run Agent Cycle
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void dispatch({ type: 'RESET_ALL' })}
+          >
+            <RotateCcw className="h-4 w-4 text-[#6b7280]" />
+            Baseline Reset
           </button>
           <button type="button" className="btn btn-secondary" onClick={shareRoom}>
             {copied ? <Check className="h-4 w-4 text-emerald-500" /> : <Share2 className="h-4 w-4" />}
@@ -315,9 +328,9 @@ export default function LauncherPage() {
                       : '#2563eb';
               return (
                 <article key={site.id} className={`card !p-4 ${effectiveOn ? '' : 'opacity-70'}`}>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-start justify-between gap-2">
                     <Link
-                      to={`/sites/${site.id}?room=${encodeURIComponent(room)}`}
+                      to={`/sites/${site.id}?room=${encodeURIComponent(room)}&from=hq`}
                       className="flex min-w-0 items-center gap-2 text-[#111827] no-underline hover:no-underline"
                     >
                       <span
@@ -328,9 +341,17 @@ export default function LauncherPage() {
                         {site.name}
                       </span>
                     </Link>
-                    <span className="font-mono text-[11px] tabular-nums text-[#6b7280]">
-                      {fmt(site.currentKw)} / {site.capKw} kW
-                    </span>
+                    <div className="flex shrink-0 flex-col items-end gap-0.5">
+                      <span className="font-mono text-[11px] tabular-nums text-[#6b7280]">
+                        {fmt(site.currentKw)} / {site.capKw} kW
+                      </span>
+                      <Link
+                        to={`/sites/${site.id}?room=${encodeURIComponent(room)}&from=hq`}
+                        className="text-[10.5px] font-semibold text-[#0d9488] no-underline hover:underline"
+                      >
+                        Open Dashboard →
+                      </Link>
+                    </div>
                   </div>
                   <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-100">
                     <div
@@ -396,6 +417,58 @@ export default function LauncherPage() {
                           })
                         }
                       />
+                    </div>
+                  </div>
+
+                  {/* Autonomous trade limit control bar */}
+                  <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50/60 p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="text-[12px] font-semibold text-[#111827]">
+                          Autonomous Trade Limit
+                        </span>
+                        <span className="tnum shrink-0 rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-[#111827] shadow-sm">
+                          €{site.autoTradeLimitEur}/trade
+                        </span>
+                        <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                          Auto {site.autoApprovedTrades}
+                        </span>
+                        {site.pendingTradeCount > 0 && (
+                          <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wide text-amber-700">
+                            Pending {site.pendingTradeCount}
+                          </span>
+                        )}
+                      </div>
+                      <div className="inline-flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Decrease autonomous trade limit for ${site.name}`}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-[#111827] transition hover:bg-slate-50"
+                          onClick={() =>
+                            void dispatch({
+                              type: 'SITE_SET_TRADE_LIMIT',
+                              siteId: site.id,
+                              limitEur: Math.max(25, Math.min(500, site.autoTradeLimitEur - 20)),
+                            })
+                          }
+                        >
+                          −€20
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Increase autonomous trade limit for ${site.name}`}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-[#111827] transition hover:bg-slate-50"
+                          onClick={() =>
+                            void dispatch({
+                              type: 'SITE_SET_TRADE_LIMIT',
+                              siteId: site.id,
+                              limitEur: Math.max(25, Math.min(500, site.autoTradeLimitEur + 20)),
+                            })
+                          }
+                        >
+                          +€20
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>

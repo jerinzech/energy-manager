@@ -317,6 +317,31 @@ function InteractiveParkedEv({
                     Delivered {terminal.deliveredKwh.toFixed(1)} / {terminal.needKwh.toFixed(1)} kWh
                   </span>
                 </div>
+                {/* Live session mini-grid: solar share, ETA & net cost */}
+                <div className="mt-1.5 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-50 px-2 py-1.5 text-[10px]">
+                  <div>
+                    <div className="text-[#6b7280]">Solar</div>
+                    <div className="font-mono font-semibold text-[#111827]">
+                      {terminal.solarSharePct}%
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#6b7280]">ETA</div>
+                    <div className="font-mono font-semibold text-[#111827]">
+                      {terminal.chargeState === 'completed'
+                        ? 'Done'
+                        : terminal.estMinutesLeft > 0
+                          ? `${terminal.estMinutesLeft}m`
+                          : 'Queued'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#6b7280]">Cost</div>
+                    <div className="font-mono font-semibold text-[#111827]">
+                      €{terminal.estSessionCostEur.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
                 {terminal.explanation ? (
                   <p className="border-t border-slate-100 pt-1.5 text-[10.5px] leading-snug text-[#6b7280]">
                     {terminal.explanation}

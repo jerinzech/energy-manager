@@ -53,6 +53,36 @@ export interface AgentNotification {
   acknowledged: boolean;
 }
 
+/** Direction of a building-level energy marketplace order. */
+export type TradeDirection = 'BUY' | 'SELL';
+
+/** Lifecycle of a building-level energy marketplace order. */
+export type TradeStatus =
+  | 'AUTO_APPROVED'
+  | 'AUTO_REJECTED'
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED';
+
+/**
+ * One building-level energy marketplace order. Deliberately GDPR-clean:
+ * whole-building energy blocks only, zero vehicle identifiers.
+ */
+export interface MarketplaceTrade {
+  id: string;
+  siteId: SiteId;
+  at: string;
+  direction: TradeDirection;
+  counterparty: string;
+  kwh: number;
+  rateEurPerKwh: number;
+  amountEur: number;
+  limitEur: number;
+  status: TradeStatus;
+  decidedBy: AgentName | 'Facility Manager';
+  reason: string;
+}
+
 /** A deterministic, anonymised vehicle session definition. */
 export interface VehicleConfig {
   id: string;
@@ -150,6 +180,8 @@ export interface SiteControlState {
   online: boolean;
   /** Whether this building sells surplus solar & V2G power back to the grid. */
   sellToGrid: boolean;
+  /** Autonomous per-building energy marketplace trading limit, EUR per block order. */
+  autoTradeLimitEur: number;
   lastAction: string | null;
   lastActionAt: string | null;
 }
@@ -265,6 +297,12 @@ export interface HqSiteSummary {
   breaching: boolean;
   dailySavingEur: number;
   dailyExportRevenueEur: number;
+  /** Autonomous energy trading limit for this building, EUR per block order. */
+  autoTradeLimitEur: number;
+  /** Building-level marketplace orders still awaiting a manager decision. */
+  pendingTradeCount: number;
+  autoApprovedTrades: number;
+  autoRejectedTrades: number;
   feasible: boolean;
 }
 
@@ -341,6 +379,8 @@ export interface HqSnapshot {
   agenticRouting: boolean;
   /** GDPR-redacted cross-building agent feed (no vehicle identifiers). */
   agentFeed: AgentNotification[];
+  /** Building-level energy marketplace orders (GDPR-clean, zero vehicle IDs). */
+  trades: MarketplaceTrade[];
   scenario: ScenarioKey;
   scenarios: ScenarioMeta[];
   clock: ClockState;
@@ -359,6 +399,8 @@ export interface SiteSnapshot {
   agenticRouting: boolean;
   /** Agent notifications strictly filtered to this building. */
   notifications: AgentNotification[];
+  /** Marketplace orders strictly filtered to this building (tenant isolation). */
+  trades: MarketplaceTrade[];
   site: SiteConfig;
   clock: ClockState;
   scenario: ScenarioKey;
@@ -390,6 +432,9 @@ export type ActionPayload =
   | { type: 'SITE_REJECT'; siteId: SiteId }
   | { type: 'SITE_SET_ONLINE'; siteId: SiteId; enabled: boolean }
   | { type: 'SITE_SET_SELL_TO_GRID'; siteId: SiteId; enabled: boolean }
+  | { type: 'SITE_SET_TRADE_LIMIT'; siteId: SiteId; limitEur: number }
+  | { type: 'TRADE_APPROVE'; siteId: SiteId; tradeId: string }
+  | { type: 'TRADE_REJECT'; siteId: SiteId; tradeId: string }
   | {
       type: 'SITE_CONSTRAINTS';
       siteId: SiteId;
@@ -427,6 +472,8 @@ export interface RoomState {
   agenticRouting: boolean;
   /** Targeted agent notifications, newest last, capped at 200 entries. */
   notifications: AgentNotification[];
+  /** Building-level energy marketplace orders, newest last. */
+  trades: MarketplaceTrade[];
   scenario: ScenarioKey;
   clock: ClockState;
   sites: Record<SiteId, SiteControlState>;

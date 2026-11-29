@@ -1,6 +1,7 @@
 import type {
   HqSiteSummary,
   HqSnapshot,
+  MarketplaceTrade,
   PilotDay,
   RoomState,
   ScenarioKey,
@@ -208,6 +209,27 @@ export function buildHqSnapshot(state: RoomState): HqSnapshot {
     online: state.sites[site.id].online !== false,
   }));
 
+  // Building-level marketplace ledger (GDPR-clean copy; the generator never
+  // emits vehicle identifiers, but the boundary stays defensive).
+  const trades: MarketplaceTrade[] = (state.trades ?? []).map((trade) => ({
+    ...trade,
+    counterparty: trade.counterparty.replace(/\bEV-\d+\b/g, 'anonymised session'),
+    reason: trade.reason.replace(/\bEV-\d+\b/g, 'anonymised session'),
+  }));
+
+  // Approved / auto-approved SELL revenue flows into daily export tracking
+  // while the building is actively selling to the grid. Savings and peak math
+  // stay untouched and fully deterministic.
+  const tradeRevenueBySite = new Map<SiteId, number>();
+  for (const trade of trades) {
+    if (trade.direction !== 'SELL') continue;
+    if (trade.status !== 'APPROVED' && trade.status !== 'AUTO_APPROVED') continue;
+    tradeRevenueBySite.set(
+      trade.siteId,
+      (tradeRevenueBySite.get(trade.siteId) ?? 0) + trade.amountEur,
+    );
+  }
+
   const baselineCoincident = new Array<number>(N).fill(0);
   const optimizedCoincident = new Array<number>(N).fill(0);
 
@@ -239,50 +261,62 @@ export function buildHqSnapshot(state: RoomState): HqSnapshot {
     simulations.reduce((sum, entry) => sum + (entry.online ? entry.sim.dailySavingEur : 0), 0),
   );
   const dailyExportRevenueEur = round1(
-    simulations.reduce(
-      (sum, entry) => sum + (entry.online ? entry.sim.dailyExportRevenueEur : 0),
-      0,
-    ),
+    simulations.reduce((sum, entry) => {
+      if (!entry.online) return sum;
+      const selling = state.sites[entry.site.id].sellToGrid === true;
+      const tradeRevenue = selling ? (tradeRevenueBySite.get(entry.site.id) ?? 0) : 0;
+      return sum + entry.sim.dailyExportRevenueEur + tradeRevenue;
+    }, 0),
   );
 
-  const sites: HqSiteSummary[] = simulations.map(({ site, sim, online }) => ({
-    id: site.id,
-    name: site.name,
-    role: site.role,
-    isControl: site.isControl,
-    layout: site.layout,
-    online,
-    sellToGrid: online && state.sites[site.id].sellToGrid === true,
-    unreadNotifications: state.notifications.filter(
-      (entry) => entry.siteId === site.id && !entry.acknowledged,
-    ).length,
-    aiEnabled: state.sites[site.id].aiEnabled,
-    optimized: state.sites[site.id].optimized && state.sites[site.id].aiEnabled,
-    planStatus: state.sites[site.id].planStatus,
-    failSafe: state.sites[site.id].failSafe,
-    urgentCount: state.sites[site.id].urgentIds.length,
-    capKw: site.capKw,
-    evsConnected: site.evsConnected,
-    totalBays: site.totalBays,
-    currentKw: online ? sim.current.gridKw : 0,
-    currentExportKw: online ? sim.current.exportKw : 0,
-    currentEvKw: online ? sim.current.evKw : 0,
-    currentSolarKw: online ? sim.current.solarKw : 0,
-    currentBuildingKw: online ? sim.current.buildingKw : 0,
-    activeBays: online ? sim.current.activeBays : 0,
-    peakKw: online ? sim.peakKw : 0,
-    baselinePeakKw: sim.baselinePeakKw,
-    optimizedPeakKw: sim.optimizedPeakKw,
-    peakReductionPct: sim.peakReductionPct,
-    readyPct: sim.readyPct,
-    readyCount: sim.readyCount,
-    solarKwh: sim.solarKwh,
-    solarSelfPct: sim.solarSelfPct,
-    breaching: online ? sim.breaching : false,
-    dailySavingEur: online ? sim.dailySavingEur : 0,
-    dailyExportRevenueEur: online ? sim.dailyExportRevenueEur : 0,
-    feasible: sim.feasible,
-  }));
+  const sites: HqSiteSummary[] = simulations.map(({ site, sim, online }) => {
+    const control = state.sites[site.id];
+    const siteTrades = (state.trades ?? []).filter((trade) => trade.siteId === site.id);
+    const selling = online && control.sellToGrid === true;
+    const tradeRevenue = selling ? (tradeRevenueBySite.get(site.id) ?? 0) : 0;
+    return {
+      id: site.id,
+      name: site.name,
+      role: site.role,
+      isControl: site.isControl,
+      layout: site.layout,
+      online,
+      sellToGrid: selling,
+      unreadNotifications: state.notifications.filter(
+        (entry) => entry.siteId === site.id && !entry.acknowledged,
+      ).length,
+      aiEnabled: control.aiEnabled,
+      optimized: control.optimized && control.aiEnabled,
+      planStatus: control.planStatus,
+      failSafe: control.failSafe,
+      urgentCount: control.urgentIds.length,
+      capKw: site.capKw,
+      evsConnected: site.evsConnected,
+      totalBays: site.totalBays,
+      currentKw: online ? sim.current.gridKw : 0,
+      currentExportKw: online ? sim.current.exportKw : 0,
+      currentEvKw: online ? sim.current.evKw : 0,
+      currentSolarKw: online ? sim.current.solarKw : 0,
+      currentBuildingKw: online ? sim.current.buildingKw : 0,
+      activeBays: online ? sim.current.activeBays : 0,
+      peakKw: online ? sim.peakKw : 0,
+      baselinePeakKw: sim.baselinePeakKw,
+      optimizedPeakKw: sim.optimizedPeakKw,
+      peakReductionPct: sim.peakReductionPct,
+      readyPct: sim.readyPct,
+      readyCount: sim.readyCount,
+      solarKwh: sim.solarKwh,
+      solarSelfPct: sim.solarSelfPct,
+      breaching: online ? sim.breaching : false,
+      dailySavingEur: online ? sim.dailySavingEur : 0,
+      dailyExportRevenueEur: online ? round1(sim.dailyExportRevenueEur + tradeRevenue) : 0,
+      autoTradeLimitEur: control.autoTradeLimitEur ?? 120,
+      pendingTradeCount: siteTrades.filter((trade) => trade.status === 'PENDING').length,
+      autoApprovedTrades: siteTrades.filter((trade) => trade.status === 'AUTO_APPROVED').length,
+      autoRejectedTrades: siteTrades.filter((trade) => trade.status === 'AUTO_REJECTED').length,
+      feasible: sim.feasible,
+    };
+  });
 
   return {
     room: state.room,
@@ -295,6 +329,7 @@ export function buildHqSnapshot(state: RoomState): HqSnapshot {
       title: entry.title.replace(/\bEV-\d+\b/g, 'anonymised session'),
       message: entry.message.replace(/\bEV-\d+\b/g, 'anonymised session'),
     })),
+    trades,
     scenario: state.scenario,
     scenarios: SCENARIOS,
     clock: { ...state.clock },
@@ -352,6 +387,8 @@ export function buildSiteSnapshot(state: RoomState, siteId: SiteId): SiteSnapsho
     notifications: state.notifications
       .filter((entry) => entry.siteId === siteId)
       .slice(-50),
+    // Marketplace orders strictly scoped to this building (tenant isolation).
+    trades: (state.trades ?? []).filter((trade) => trade.siteId === siteId),
     site,
     clock: { ...state.clock },
     scenario: state.scenario,

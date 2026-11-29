@@ -100,9 +100,9 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
 
 /**
  * Backfills launcher-era fields onto a RoomState persisted by an older build,
- * so a stored room without `serverOnline` / per-site `online` flags or the
- * agentic-routing fields hydrates fully enabled instead of carrying `undefined`
- * into the snapshot layer.
+ * so a stored room without `serverOnline` / per-site `online` flags, the
+ * agentic-routing fields or the marketplace trading fields hydrates fully
+ * enabled instead of carrying `undefined` into the snapshot layer.
  */
 function migrateRoomState(stored: RoomState): RoomState {
   const sites = { ...stored.sites } as Record<SiteId, SiteControlState>;
@@ -113,6 +113,7 @@ function migrateRoomState(stored: RoomState): RoomState {
         ...control,
         online: control.online ?? true,
         sellToGrid: control.sellToGrid ?? false,
+        autoTradeLimitEur: control.autoTradeLimitEur ?? 120,
       };
     }
   }
@@ -121,6 +122,9 @@ function migrateRoomState(stored: RoomState): RoomState {
     serverOnline: stored.serverOnline ?? true,
     agenticRouting: stored.agenticRouting ?? true,
     notifications: Array.isArray(stored.notifications) ? stored.notifications : [],
+    trades: Array.isArray(stored.trades)
+      ? stored.trades
+      : createInitialRoomState(stored.room).trades,
     sites,
   };
 }
@@ -187,6 +191,11 @@ function siteConvenienceAction(
         siteId,
         enabled: optionalBoolean(body.enabled) ?? true,
       };
+    case 'trade-limit': {
+      const limitEur = optionalNumber(body.limitEur);
+      if (limitEur == null) return null;
+      return { type: 'SITE_SET_TRADE_LIMIT', siteId, limitEur };
+    }
     default:
       return null;
   }
@@ -436,7 +445,7 @@ export class NeighborhoodRoom extends DurableObject<Env> {
       }
 
       const siteMatch = url.pathname.match(
-        /^\/api\/site\/([^/]+)\/(state|optimize|reset|approve|reject|constraints|overrides|urgent|failsafe|toggle-ai|power|sell-to-grid)$/,
+        /^\/api\/site\/([^/]+)\/(state|optimize|reset|approve|reject|constraints|overrides|urgent|failsafe|toggle-ai|power|sell-to-grid|trade-limit)$/,
       );
       if (siteMatch) {
         const siteId = decodeURIComponent(siteMatch[1]);
@@ -455,6 +464,9 @@ export class NeighborhoodRoom extends DurableObject<Env> {
         }
         const body = await readJson(request);
         if (!body) return json({ ok: false, error: 'Invalid JSON body' }, 400);
+        if (operation === 'trade-limit' && optionalNumber(body.limitEur) == null) {
+          return json({ ok: false, error: 'Expected { limitEur: number }' }, 400);
+        }
         const action = siteConvenienceAction(
           siteId,
           operation,
@@ -464,6 +476,34 @@ export class NeighborhoodRoom extends DurableObject<Env> {
         if (!action) {
           return json({ ok: false, error: `Unsupported operation: ${operation}` }, 400);
         }
+        try {
+          const result = await this.commit(action);
+          return json({ ok: true, ...result });
+        } catch (error) {
+          return json(
+            { ok: false, error: error instanceof Error ? error.message : 'Action failed' },
+            400,
+          );
+        }
+      }
+
+      const tradeMatch = url.pathname.match(
+        /^\/api\/site\/([^/]+)\/trades\/([^/]+)\/(approve|reject)$/,
+      );
+      if (tradeMatch) {
+        const siteId = decodeURIComponent(tradeMatch[1]);
+        const tradeId = decodeURIComponent(tradeMatch[2]);
+        const operation = tradeMatch[3];
+        if (!isSiteId(siteId)) {
+          return json({ ok: false, error: `Unknown site: ${siteId}` }, 404);
+        }
+        if (request.method !== 'POST') {
+          return json({ ok: false, error: 'Use POST' }, 405);
+        }
+        const action: ActionPayload =
+          operation === 'approve'
+            ? { type: 'TRADE_APPROVE', siteId, tradeId }
+            : { type: 'TRADE_REJECT', siteId, tradeId };
         try {
           const result = await this.commit(action);
           return json({ ok: true, ...result });

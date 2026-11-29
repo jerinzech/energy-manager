@@ -4,6 +4,7 @@ import type {
   AgentNotification,
   AgentSeverity,
   AuditEntry,
+  MarketplaceTrade,
   RoomState,
   SiteControlState,
   SiteId,
@@ -34,6 +35,7 @@ function cloneState(state: RoomState): RoomState {
     ) as Record<SiteId, SiteControlState>,
     auditLog: [...state.auditLog],
     notifications: [...state.notifications],
+    trades: state.trades.map((t) => ({ ...t })),
   };
 }
 
@@ -83,6 +85,22 @@ function ackSiteNotifications(
   next.notifications = next.notifications.map((entry) => {
     if (entry.siteId !== siteId || entry.acknowledged) return entry;
     if (notificationId != null && entry.id !== notificationId) return entry;
+    acked += 1;
+    return { ...entry, acknowledged: true };
+  });
+  return acked;
+}
+
+/**
+ * Acknowledge a building's still-open marketplace approval notifications
+ * (`AN-TR-*`). Triggered once the manager has resolved every PENDING trade,
+ * so the trade alerts close without touching reroute approvals.
+ */
+function ackSiteTradeNotifications(next: RoomState, siteId: SiteId): number {
+  let acked = 0;
+  next.notifications = next.notifications.map((entry) => {
+    if (entry.siteId !== siteId || entry.acknowledged) return entry;
+    if (!entry.id.startsWith('AN-TR-')) return entry;
     acked += 1;
     return { ...entry, acknowledged: true };
   });
@@ -231,13 +249,116 @@ function runAgentCycle(next: RoomState, target: SiteId | undefined): AgentCycleR
   return result;
 }
 
+/** Default autonomous per-building energy trading limit, EUR per block order. */
+export const DEFAULT_AUTO_TRADE_LIMIT_EUR = 120;
+
+/**
+ * Deterministically evaluates this room's building-level energy marketplace:
+ * three orders per building (15 across the 5-site campus, zero vehicle
+ * identifiers). Each building proposes a routine rooftop-solar surplus
+ * export, a peak-tariff purchase / unsafe export and one high-value block
+ * order. Everything within the building's autonomous trading limit is
+ * auto-decided by the agents; anything over the limit lands PENDING for the
+ * Facility Manager.
+ */
+export function evaluateMarketplaceTrades(state: RoomState): MarketplaceTrade[] {
+  const at = state.clock.time;
+  const trades: MarketplaceTrade[] = [];
+
+  for (const site of SITES) {
+    const control = state.sites[site.id];
+    const limit = control.autoTradeLimitEur ?? DEFAULT_AUTO_TRADE_LIMIT_EUR;
+    const tradeReady = control.online && control.aiEnabled && !control.failSafe;
+
+    // 1. Routine rooftop solar surplus export block (~€42–€95).
+    const surplusAmount = 42 + ((site.seed * 13) % 54);
+    const surplusApproved = tradeReady && surplusAmount <= limit;
+    trades.push({
+      id: `TR-${site.id}-01`,
+      siteId: site.id,
+      at,
+      direction: 'SELL',
+      counterparty: "Enedis Presqu'île MV Grid",
+      kwh: Math.round(surplusAmount / 0.18),
+      rateEurPerKwh: 0.18,
+      amountEur: surplusAmount,
+      limitEur: limit,
+      status: surplusApproved ? 'AUTO_APPROVED' : 'PENDING',
+      decidedBy: surplusApproved ? 'Solar Arbitrage Agent' : 'Grid Routing Agent',
+      reason: surplusApproved
+        ? `Surplus rooftop PV exported cleanly — €${surplusAmount} block within the €${limit} autonomous trading limit.`
+        : surplusAmount > limit
+          ? `Exceeds €${limit} autonomous limit — Facility Manager approval required.`
+          : 'Building is offline, AI-disabled or in fail-safe — export held for Facility Manager review.',
+    });
+
+    // 2. Peak-tariff grid purchase / unsafe export block (~€58–€92). The
+    // Guardian Agent always rejects these autonomously: buying at peak
+    // tariffs (or exporting unsafely) is never in the building's interest.
+    const peakAmount = 58 + ((site.seed * 11) % 35);
+    const peakBuy = site.seed % 2 === 1;
+    const peakRate = peakBuy ? 0.31 : 0.29;
+    const peakOperational = control.online && control.aiEnabled && !control.failSafe;
+    trades.push({
+      id: `TR-${site.id}-02`,
+      siteId: site.id,
+      at,
+      direction: peakBuy ? 'BUY' : 'SELL',
+      counterparty: peakBuy ? 'EDF Spot Peak Pool' : 'Grenoble District Feeder',
+      kwh: Math.round(peakAmount / peakRate),
+      rateEurPerKwh: peakRate,
+      amountEur: peakAmount,
+      limitEur: limit,
+      status: 'AUTO_REJECTED',
+      decidedBy: 'Guardian Agent',
+      reason: peakOperational
+        ? peakBuy
+          ? 'Peak €0.31/kWh grid purchase rejected — EV load shifted to off-peak/solar window.'
+          : 'Unsafe midday export rejected — local EV demand is served first to protect the feeder.'
+        : 'Rejected — site isolation / fail-safe active, no autonomous trading permitted.',
+    });
+
+    // 3. High-value block order (~€145–€215): an industrial peak reserve
+    // purchase or a bulk midday solar export block. Above the default €120
+    // limit it stays PENDING for the Facility Manager.
+    const blockAmount = 145 + ((site.seed * 17) % 71);
+    const blockSell = site.solarKwh >= 150;
+    const blockRate = blockSell ? 0.16 : 0.21;
+    const blockApproved = limit >= blockAmount;
+    trades.push({
+      id: `TR-${site.id}-03`,
+      siteId: site.id,
+      at,
+      direction: blockSell ? 'SELL' : 'BUY',
+      counterparty: blockSell ? 'Dauphiné Peer Microgrid' : 'EDF Day-Ahead Block Market',
+      kwh: Math.round(blockAmount / blockRate),
+      rateEurPerKwh: blockRate,
+      amountEur: blockAmount,
+      limitEur: limit,
+      status: blockApproved ? 'AUTO_APPROVED' : 'PENDING',
+      decidedBy: blockApproved
+        ? blockSell
+          ? 'Solar Arbitrage Agent'
+          : 'Grid Routing Agent'
+        : 'Grid Routing Agent',
+      reason: blockApproved
+        ? blockSell
+          ? `Bulk midday solar export block within the €${limit} autonomous limit — auto-approved.`
+          : `Industrial block purchase within the €${limit} autonomous limit — auto-approved.`
+        : `Exceeds €${limit} autonomous limit — Facility Manager approval required.`,
+    });
+  }
+
+  return trades;
+}
+
 export function createInitialRoomState(room: string): RoomState {
   const sites = {} as Record<SiteId, SiteControlState>;
   for (const site of SITES) {
     sites[site.id] = {
-      aiEnabled: site.defaultAiEnabled,
-      optimized: false,
-      planStatus: 'BASELINE',
+      aiEnabled: true,
+      optimized: true,
+      planStatus: 'APPROVED',
       priorityMode: 'balanced',
       minCharge: 80,
       maxSiteKw: site.capKw,
@@ -245,17 +366,19 @@ export function createInitialRoomState(room: string): RoomState {
       overrides: {},
       failSafe: false,
       online: true,
-      sellToGrid: false,
+      sellToGrid: true,
+      autoTradeLimitEur: DEFAULT_AUTO_TRADE_LIMIT_EUR,
       lastAction: null,
       lastActionAt: null,
     };
   }
 
-  return {
+  const base: RoomState = {
     room,
     serverOnline: true,
     agenticRouting: true,
     notifications: [],
+    trades: [],
     scenario: 'sunny',
     clock: { slot: 13, time: '09:15', playing: false, speedMs: 1200 },
     sites,
@@ -268,11 +391,32 @@ export function createInitialRoomState(room: string): RoomState {
         room,
         action: 'INIT',
         siteId: null,
-        message: 'Room initialized at 09:15 on a Sunny day. All sites are on their uncoordinated baseline.',
+        message:
+          'Room initialized at 09:15 on a Sunny day. All 5 buildings are actively agentically routing energy and trading within their €120 autonomous limit.',
       },
     ],
     auditSeq: 1,
   };
+
+  // Building-level marketplace: every building trades within its autonomous
+  // limit, and each PENDING over-limit block seeds one unread approval
+  // notification so manager alerts light up right on boot.
+  const trades = evaluateMarketplaceTrades(base);
+  const tradeNotifications: AgentNotification[] = trades
+    .filter((trade) => trade.status === 'PENDING' && trade.amountEur > trade.limitEur)
+    .map((trade) => ({
+      id: `AN-TR-${trade.siteId}-${trade.id.slice(-2)}`,
+      siteId: trade.siteId,
+      at: '09:15',
+      agentName: 'Grid Routing Agent',
+      severity: 'approval',
+      title: 'Over-limit energy trade needs your approval',
+      message: `The Grid Routing Agent proposed a €${trade.amountEur} ${trade.direction} block (${trade.kwh} kWh · ${trade.counterparty}) that exceeds the €${trade.limitEur} autonomous trading limit. Approve or reject it from this building's marketplace controls.`,
+      requiresApproval: true,
+      acknowledged: false,
+    }));
+
+  return { ...base, trades, notifications: tradeNotifications };
 }
 
 /**
@@ -439,13 +583,14 @@ export function applyAction(state: RoomState, action: ActionPayload): RoomState 
         control.optimized = false;
         control.planStatus = 'BASELINE';
         control.failSafe = false;
+        control.sellToGrid = false;
         control.minCharge = 80;
         control.maxSiteKw = site.capKw;
         control.priorityMode = 'balanced';
         control.urgentIds = [];
         control.overrides = {};
       }
-      touchAll(next, action, 'All sites reset to the uncoordinated baseline. Constraints, urgent flags and overrides were cleared.');
+      touchAll(next, action, 'All sites reset to the uncoordinated baseline. Constraints, urgent flags, overrides and grid export were cleared.');
       return next;
     }
 
@@ -469,12 +614,13 @@ export function applyAction(state: RoomState, action: ActionPayload): RoomState 
       control.optimized = false;
       control.planStatus = 'BASELINE';
       control.failSafe = false;
+      control.sellToGrid = false;
       control.minCharge = 80;
       control.maxSiteKw = site.capKw;
       control.priorityMode = 'balanced';
       control.urgentIds = [];
       control.overrides = {};
-      touch(next, action, action.siteId, `${site.name} reset to baseline. Site constraints and vehicle overrides were cleared.`);
+      touch(next, action, action.siteId, `${site.name} reset to baseline. Site constraints, vehicle overrides and grid export were cleared.`);
       return next;
     }
 
@@ -634,6 +780,146 @@ export function applyAction(state: RoomState, action: ActionPayload): RoomState 
         action,
         action.siteId,
         `Grid export (V2G & solar feed-in) ${control.sellToGrid ? 'ENABLED' : 'DISABLED'} at ${site.name}.`,
+      );
+      return next;
+    }
+
+    case 'SITE_SET_TRADE_LIMIT': {
+      const site = SITE_BY_ID[action.siteId];
+      const control = next.sites[action.siteId];
+      const limit = clamp(Math.round(action.limitEur), 25, 500);
+      control.autoTradeLimitEur = limit;
+
+      // Refresh the limit on every PENDING order of this building, and
+      // auto-promote any that now fit inside the raised autonomous limit.
+      let promoted = 0;
+      next.trades = next.trades.map((trade) => {
+        if (trade.siteId !== action.siteId || trade.status !== 'PENDING') return trade;
+        const updated = { ...trade, limitEur: limit };
+        const canAutoApprove =
+          trade.amountEur <= limit && control.online && control.aiEnabled && !control.failSafe;
+        if (canAutoApprove) {
+          promoted += 1;
+          return {
+            ...updated,
+            status: 'AUTO_APPROVED' as const,
+            decidedBy:
+              trade.direction === 'SELL' ? 'Solar Arbitrage Agent' : 'Grid Routing Agent',
+            reason: `Auto-approved within the raised €${limit} autonomous trading limit.`,
+          };
+        }
+        return updated;
+      });
+
+      const pendingLeft = next.trades.filter(
+        (trade) => trade.siteId === action.siteId && trade.status === 'PENDING',
+      ).length;
+      let ackedTradeNotices = 0;
+      if (pendingLeft === 0) {
+        ackedTradeNotices = ackSiteTradeNotifications(next, action.siteId);
+      }
+
+      touch(
+        next,
+        action,
+        action.siteId,
+        `Autonomous trading limit at ${site.name} set to €${limit}.` +
+          (promoted > 0
+            ? ` ${promoted} PENDING order(s) within the new limit were auto-approved by the agents.`
+            : '') +
+          (pendingLeft > 0
+            ? ` ${pendingLeft} order(s) still exceed the limit and wait for your approval.`
+            : '') +
+          (ackedTradeNotices > 0
+            ? ` ${ackedTradeNotices} marketplace notification(s) acknowledged.`
+            : ''),
+      );
+      return next;
+    }
+
+    case 'TRADE_APPROVE': {
+      const site = SITE_BY_ID[action.siteId];
+      const trade = next.trades.find(
+        (t) => t.id === action.tradeId && t.siteId === action.siteId,
+      );
+      if (!trade) {
+        touch(
+          next,
+          action,
+          action.siteId,
+          `Trade ${action.tradeId} not found at ${site.name}; nothing to approve.`,
+        );
+        return next;
+      }
+
+      next.trades = next.trades.map((t) =>
+        t.id === trade.id && t.siteId === trade.siteId
+          ? {
+              ...t,
+              status: 'APPROVED' as const,
+              decidedBy: 'Facility Manager',
+              reason: `Facility Manager approved this ${t.direction} block order (${t.kwh} kWh · €${t.amountEur}) — executed with ${t.counterparty}.`,
+            }
+          : t,
+      );
+      if (trade.direction === 'SELL') {
+        next.sites[action.siteId].sellToGrid = true;
+      }
+
+      const pendingLeft = next.trades.filter(
+        (t) => t.siteId === action.siteId && t.status === 'PENDING',
+      ).length;
+      if (pendingLeft === 0) {
+        ackSiteTradeNotifications(next, action.siteId);
+      }
+
+      touch(
+        next,
+        action,
+        action.siteId,
+        `Facility Manager APPROVED ${trade.direction} trade ${trade.id} (${trade.kwh} kWh · €${trade.amountEur}) at ${site.name}.`,
+      );
+      return next;
+    }
+
+    case 'TRADE_REJECT': {
+      const site = SITE_BY_ID[action.siteId];
+      const trade = next.trades.find(
+        (t) => t.id === action.tradeId && t.siteId === action.siteId,
+      );
+      if (!trade) {
+        touch(
+          next,
+          action,
+          action.siteId,
+          `Trade ${action.tradeId} not found at ${site.name}; nothing to reject.`,
+        );
+        return next;
+      }
+
+      next.trades = next.trades.map((t) =>
+        t.id === trade.id && t.siteId === trade.siteId
+          ? {
+              ...t,
+              status: 'REJECTED' as const,
+              decidedBy: 'Facility Manager',
+              reason: `Facility Manager rejected this ${t.direction} block order (${t.kwh} kWh · €${t.amountEur}) — no energy will be exchanged with ${t.counterparty}.`,
+            }
+          : t,
+      );
+
+      const pendingLeft = next.trades.filter(
+        (t) => t.siteId === action.siteId && t.status === 'PENDING',
+      ).length;
+      if (pendingLeft === 0) {
+        ackSiteTradeNotifications(next, action.siteId);
+      }
+
+      touch(
+        next,
+        action,
+        action.siteId,
+        `Facility Manager REJECTED ${trade.direction} trade ${trade.id} (${trade.kwh} kWh · €${trade.amountEur}) at ${site.name}.`,
       );
       return next;
     }
