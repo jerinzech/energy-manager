@@ -128,7 +128,9 @@ export default function Map3DPage() {
           data={data}
           selectedSiteId={selectedSiteId}
           onSelectSite={selectSite}
-          onOpenSite={(id) => navigate(`/sites/${id}?room=${encodeURIComponent(room)}`)}
+          onOpenSite={(id) =>
+            navigate(`/sites/${id}?room=${encodeURIComponent(room)}&from=hq`)
+          }
           cameraPreset={cameraPreset}
           cameraNonce={cameraNonce}
           navMode={navMode}
@@ -139,7 +141,7 @@ export default function Map3DPage() {
       </div>
 
       {/* Airy Apple-Maps-style Floating Top HUD Pill */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center p-3">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-40 flex justify-center p-3">
         <div className="pointer-events-auto flex w-full max-w-[1380px] flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/[0.08] bg-white/95 px-3.5 py-2 text-[#111827] shadow-lg backdrop-blur-md xl:flex-nowrap">
           {/* Left: Brand + Substation Meter */}
           <div className="flex shrink-0 items-center gap-3">
@@ -304,7 +306,7 @@ export default function Map3DPage() {
       </div>
 
       {/* Bottom-left Floating Camera Views, Pan/Orbit Switch & Signal Legend */}
-      <div className="absolute bottom-4 left-4 z-10 max-w-[calc(100vw-32px)] rounded-2xl border border-black/[0.08] bg-white/95 p-3 text-[#111827] shadow-lg backdrop-blur-md">
+      <div className="absolute bottom-4 left-4 z-20 max-w-[calc(100vw-32px)] rounded-2xl border border-black/[0.08] bg-white/95 p-3 text-[#111827] shadow-lg backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {PRESETS.map((p) => (
@@ -389,7 +391,7 @@ export default function Map3DPage() {
 
       {/* Apple Maps-style bottom-right Zoom & Compass stack */}
       <div
-        className={`fixed bottom-20 z-10 flex flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white/95 text-[#111827] shadow-lg backdrop-blur-md transition-[right] duration-200 ${
+        className={`fixed bottom-20 z-20 flex flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white/95 text-[#111827] shadow-lg backdrop-blur-md transition-[right] duration-200 ${
           drawerOpen ? 'right-[336px]' : 'right-4'
         }`}
       >
@@ -424,7 +426,7 @@ export default function Map3DPage() {
 
       {/* Right-side Building Inspector Drawer */}
       {drawerOpen && selectedSite && selectedStatus ? (
-        <aside className="absolute inset-y-0 right-0 z-20 flex w-80 max-w-[90vw] flex-col overflow-y-auto border-l border-black/[0.08] bg-white px-5 pb-6 pt-[76px] text-[#111827] shadow-2xl">
+        <aside className="absolute inset-y-0 right-0 z-30 flex w-80 max-w-[90vw] flex-col overflow-y-auto border-l border-black/[0.08] bg-white px-5 pb-6 pt-[76px] text-[#111827] shadow-2xl">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="truncate text-[16px] font-semibold text-[#111827]">
@@ -617,7 +619,7 @@ export default function Map3DPage() {
           </div>
 
           <Link
-            to={`/sites/${selectedSite.id}?room=${encodeURIComponent(room)}`}
+            to={`/sites/${selectedSite.id}?room=${encodeURIComponent(room)}&from=hq`}
             className="btn btn-accent mt-4 w-full no-underline hover:no-underline"
           >
             Open Building Dashboard

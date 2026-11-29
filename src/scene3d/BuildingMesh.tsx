@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Html, Line } from '@react-three/drei';
@@ -104,6 +104,10 @@ export interface BuildingMeshProps {
   clockSlot: number;
   visualMode?: BuildingVisualMode;
   room?: string;
+  /** Centralized single-active-bubble hover state driven by the parent scene. */
+  hovered?: boolean;
+  onHoverStart?: (id: SiteId) => void;
+  onHoverEnd?: (id: SiteId) => void;
   onSelect: (id: SiteId) => void;
   onOpenSite?: (id: SiteId) => void;
 }
@@ -827,6 +831,9 @@ export function BuildingMesh({
   clockSlot,
   visualMode = 'realistic',
   room = 'gem-demo',
+  hovered = false,
+  onHoverStart,
+  onHoverEnd,
   onSelect,
   onOpenSite,
 }: BuildingMeshProps) {
@@ -834,36 +841,6 @@ export function BuildingMesh({
   const status = siteStatus(site);
   const unread = getUnreadNotifications(site);
   const wireframe = visualMode === 'wireframe';
-
-  const [hovered, setHovered] = useState(false);
-  const closeTimerRef = useRef<number | null>(null);
-
-  const openHover = () => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    setHovered(true);
-  };
-
-  const scheduleCloseHover = () => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = window.setTimeout(() => {
-      setHovered(false);
-      closeTimerRef.current = null;
-    }, 120);
-  };
-
-  useEffect(
-    () => () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-    },
-    [],
-  );
 
   const upperBaseH = Math.max(4.6, h - 1.2);
   const parts = useMemo<Part[]>(() => {
@@ -1053,7 +1030,9 @@ export function BuildingMesh({
     ? Math.max(0.08, Math.min(1.1, site.currentSolarKw / Math.max(1, site.solarKwh * 0.18)))
     : 0;
   const showHvac = scenario === 'cold' && clockSlot <= 18;
-  const expanded = hovered || selected;
+  // Only the centralized hover drives the expanded 276px card; `selected`
+  // alone keeps the compact pill with a crisp selection ring instead.
+  const expanded = hovered;
 
   const handleSelect = () => onSelect(site.id);
   const pctOfCap = site.capKw > 0 ? Math.round((site.currentKw / site.capKw) * 100) : 0;
@@ -1068,11 +1047,11 @@ export function BuildingMesh({
       }}
       onPointerOver={(e) => {
         e.stopPropagation();
-        openHover();
+        onHoverStart?.(site.id);
       }}
       onPointerOut={(e) => {
         e.stopPropagation();
-        scheduleCloseHover();
+        onHoverEnd?.(site.id);
       }}
     >
       {/* Subtle ground AO shadow apron beneath building courtyard */}
@@ -1264,19 +1243,18 @@ export function BuildingMesh({
 
       {/* Apple Maps DCE crisp white floating pill pin & helper bubble */}
       <Html
-        position={[topPart.px, topY + 2.75, topPart.pz]}
-        center
-        zIndexRange={expanded ? [120, 60] : [50, 0]}
+        position={[topPart.px, topY + 2.35, topPart.pz]}
+        zIndexRange={expanded ? [9, 6] : [5, 1]}
       >
         <div
-          onPointerEnter={openHover}
-          onPointerLeave={scheduleCloseHover}
+          onPointerEnter={() => onHoverStart?.(site.id)}
+          onPointerLeave={() => onHoverEnd?.(site.id)}
           onClick={(e) => {
             e.stopPropagation();
             handleSelect();
           }}
           className="select-none font-sans"
-          style={{ pointerEvents: 'auto' }}
+          style={{ pointerEvents: 'auto', transform: 'translate(-50%, -100%)' }}
         >
           {!expanded ? (
             <div
@@ -1284,9 +1262,11 @@ export function BuildingMesh({
               style={{
                 background: 'rgba(255, 255, 255, 0.95)',
                 color: '#111827',
-                border: '1px solid rgba(15, 23, 42, 0.08)',
+                border: selected ? '2px solid #111827' : '1px solid rgba(15, 23, 42, 0.08)',
                 borderRadius: '9999px',
-                boxShadow: '0 4px 14px rgba(15, 23, 42, 0.14)',
+                boxShadow: selected
+                  ? '0 0 0 3px rgba(17, 24, 39, 0.14), 0 4px 14px rgba(15, 23, 42, 0.16)'
+                  : '0 4px 14px rgba(15, 23, 42, 0.14)',
               }}
             >
               <span
@@ -1399,7 +1379,7 @@ export function BuildingMesh({
                   </span>
                 )}
                 <a
-                  href={`/sites/${site.id}?room=${encodeURIComponent(room || 'gem-demo')}`}
+                  href={`/sites/${site.id}?room=${encodeURIComponent(room || 'gem-demo')}&from=hq`}
                   onClick={(e) => {
                     e.stopPropagation();
                     if (onOpenSite) {

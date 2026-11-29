@@ -1,4 +1,4 @@
-import { Component, useEffect, useMemo, useRef } from 'react';
+import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject, ReactNode } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
@@ -556,6 +556,49 @@ function NeighborhoodScene({
   const roadTex = useMemo(() => getAsphaltRoadTexture(), []);
   const flyingRef = useRef(false);
 
+  // Centralized single-active-bubble hover state: hovering one building
+  // automatically collapses any other open bubble.
+  const [hoveredSiteId, setHoveredSiteId] = useState<SiteId | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const handleHoverStart = (id: SiteId) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredSiteId(id);
+  };
+
+  const handleHoverEnd = (id: SiteId) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+    }
+    // Smooth cursor bridge so the pointer can travel to the bubble's
+    // "Open Dashboard" button without the card collapsing mid-flight.
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoveredSiteId((prev) => (prev === id ? null : prev));
+    }, 160);
+  };
+
+  const clearHover = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredSiteId(null);
+  };
+
   const sun = useMemo(
     () => getSkySun(data.clock.slot, data.scenario),
     [data.clock.slot, data.scenario],
@@ -643,6 +686,7 @@ function NeighborhoodScene({
         rotation-x={-Math.PI / 2}
         position={[0, 0, 0]}
         receiveShadow={!wireframe}
+        onClick={() => clearHover()}
       >
         <planeGeometry args={[760, 760]} />
         {wireframe ? (
@@ -702,6 +746,9 @@ function NeighborhoodScene({
           key={site.id}
           site={site}
           selected={site.id === selectedSiteId}
+          hovered={site.id === hoveredSiteId}
+          onHoverStart={handleHoverStart}
+          onHoverEnd={handleHoverEnd}
           scenario={data.scenario}
           clockSlot={data.clock.slot}
           visualMode={visualMode}
@@ -763,6 +810,7 @@ function NeighborhoodScene({
         }
         onStart={() => {
           flyingRef.current = false;
+          clearHover();
         }}
       />
     </>

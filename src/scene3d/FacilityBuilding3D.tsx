@@ -1,8 +1,8 @@
-import { Component, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Environment, Html, Lightformer, OrbitControls } from '@react-three/drei';
+import { Environment, Lightformer, OrbitControls } from '@react-three/drei';
 import type { CarChargeState, ParkingTerminal, SiteConfig } from '../engine';
 import {
   getConcretePlazaTexture,
@@ -124,18 +124,20 @@ interface PlacedBay {
   bayIndexSeed: number;
 }
 
-/** Interactive 3D parked EV with live hover tooltip showing power usage & charge state. */
+/** Interactive 3D parked EV driven by one clean invisible hit-volume. */
 function InteractiveParkedEv({
   bay,
   hovered,
   selected,
-  onHover,
+  onHoverEnter,
+  onHoverLeave,
   onSelect,
 }: {
   bay: PlacedBay;
   hovered: boolean;
   selected: boolean;
-  onHover: (id: string | null) => void;
+  onHoverEnter: (id: string) => void;
+  onHoverLeave: (id: string) => void;
   onSelect: (id: string) => void;
 }) {
   const { terminal, x, y, z, rotY, paint } = bay;
@@ -154,28 +156,31 @@ function InteractiveParkedEv({
   });
 
   const isOccupied = terminal.vehicleId !== null && terminal.chargeState !== 'idle';
-  const powerPct = Math.min(100, Math.round((terminal.currentKw / Math.max(1, terminal.maxKw)) * 100));
 
   return (
     <group position={[x, y, z]} rotation={[0, rotY, 0]}>
-      {/* Painted parking stall outline & status glow pad */}
+      {/* Single clean invisible hit-volume covering the whole bay */}
       <mesh
-        ref={pulseRef}
-        position={[0, 0.015, 0]}
-        rotation-x={-Math.PI / 2}
+        position={[0, 0.48, 0]}
         onPointerOver={(e) => {
           e.stopPropagation();
-          onHover(terminal.terminalId);
+          onHoverEnter(terminal.terminalId);
         }}
         onPointerOut={(e) => {
           e.stopPropagation();
-          onHover(null);
+          onHoverLeave(terminal.terminalId);
         }}
         onClick={(e) => {
           e.stopPropagation();
           onSelect(terminal.terminalId);
         }}
       >
+        <boxGeometry args={[1.45, 1.05, 2.45]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+
+      {/* Painted parking stall outline & status glow pad */}
+      <mesh ref={pulseRef} position={[0, 0.015, 0]} rotation-x={-Math.PI / 2}>
         <planeGeometry args={[1.45, 2.5]} />
         <meshBasicMaterial
           color={hovered || selected ? '#111827' : isOccupied ? vis.hex : '#cbd5e1'}
@@ -200,20 +205,7 @@ function InteractiveParkedEv({
 
       {/* Sculpted 3D EV when bay is occupied */}
       {isOccupied ? (
-        <group
-          onPointerOver={(e) => {
-            e.stopPropagation();
-            onHover(terminal.terminalId);
-          }}
-          onPointerOut={(e) => {
-            e.stopPropagation();
-            onHover(null);
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            onSelect(terminal.terminalId);
-          }}
-        >
+        <group>
           {/* Contact shadow */}
           <mesh position={[0, 0.02, 0.05]} rotation-x={-Math.PI / 2}>
             <planeGeometry args={[1.16, 2.1]} />
@@ -259,104 +251,108 @@ function InteractiveParkedEv({
           ))}
         </group>
       ) : null}
-
-      {/* Floating Apple-style Hover Tooltip directly above the car */}
-      {hovered ? (
-        <Html position={[0, 1.45, 0]} center zIndexRange={[20, 10]}>
-          <div className="pointer-events-none w-60 select-none rounded-2xl border border-black/[0.08] bg-white/95 p-3 text-[#111827] shadow-xl backdrop-blur-md">
-            <div className="flex items-center justify-between gap-2">
-              <div className="font-mono text-xs font-bold text-[#111827]">
-                {terminal.vehicleId ?? terminal.terminalId}{' '}
-                <span className="font-normal text-[#6b7280]">
-                  · {terminal.terminalId} ({terminal.floor})
-                </span>
-              </div>
-              {terminal.isUrgent ? (
-                <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-red-600">
-                  Urgent
-                </span>
-              ) : null}
-            </div>
-
-            <div className="mt-1.5 flex items-center justify-between gap-2">
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
-                style={{ backgroundColor: vis.pillBg, color: vis.pillText }}
-              >
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: vis.hex }}
-                />
-                {vis.label}
-              </span>
-              <span className="font-mono text-sm font-bold tabular-nums text-[#111827]">
-                {terminal.currentKw.toFixed(1)}
-                <span className="ml-0.5 text-[10.5px] font-normal text-[#6b7280]">
-                  / {terminal.maxKw} kW
-                </span>
-              </span>
-            </div>
-
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-              <div
-                className="h-full rounded-full"
-                style={{ width: `${Math.max(isOccupied ? 4 : 0, powerPct)}%`, backgroundColor: vis.hex }}
-              />
-            </div>
-
-            {isOccupied ? (
-              <div className="mt-2 space-y-1 text-[11px] text-[#4b5563]">
-                <div className="flex items-center justify-between font-mono tabular-nums">
-                  <span>
-                    SOC {terminal.socPct ?? '—'}% → {terminal.targetSocPct ?? '—'}%
-                  </span>
-                  <span>Dep {terminal.departure ?? '—'}</span>
-                </div>
-                <div className="flex items-center justify-between font-mono text-[10.5px] text-[#6b7280] tabular-nums">
-                  <span>
-                    Delivered {terminal.deliveredKwh.toFixed(1)} / {terminal.needKwh.toFixed(1)} kWh
-                  </span>
-                </div>
-                {/* Live session mini-grid: solar share, ETA & net cost */}
-                <div className="mt-1.5 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-50 px-2 py-1.5 text-[10px]">
-                  <div>
-                    <div className="text-[#6b7280]">Solar</div>
-                    <div className="font-mono font-semibold text-[#111827]">
-                      {terminal.solarSharePct}%
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[#6b7280]">ETA</div>
-                    <div className="font-mono font-semibold text-[#111827]">
-                      {terminal.chargeState === 'completed'
-                        ? 'Done'
-                        : terminal.estMinutesLeft > 0
-                          ? `${terminal.estMinutesLeft}m`
-                          : 'Queued'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[#6b7280]">Cost</div>
-                    <div className="font-mono font-semibold text-[#111827]">
-                      €{terminal.estSessionCostEur.toFixed(2)}
-                    </div>
-                  </div>
-                </div>
-                {terminal.explanation ? (
-                  <p className="border-t border-slate-100 pt-1.5 text-[10.5px] leading-snug text-[#6b7280]">
-                    {terminal.explanation}
-                  </p>
-                ) : null}
-              </div>
-            ) : (
-              <p className="mt-2 text-[11px] text-[#6b7280]">
-                Open terminal · 0.0 kW · Ready for plug-in
-              </p>
-            )}
-          </div>
-        </Html>
-      ) : null}
     </group>
+  );
+}
+
+/** Rich telemetry content rendered inside the clamped DOM hover overlay. */
+function HoverTooltipContent({ terminal }: { terminal: ParkingTerminal }) {
+  const vis = chargeVisual(terminal.chargeState);
+  const isOccupied = terminal.vehicleId !== null && terminal.chargeState !== 'idle';
+  const powerPct = Math.min(100, Math.round((terminal.currentKw / Math.max(1, terminal.maxKw)) * 100));
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <div className="font-mono text-xs font-bold text-[#111827]">
+          {terminal.vehicleId ?? terminal.terminalId}{' '}
+          <span className="font-normal text-[#6b7280]">
+            · {terminal.terminalId} ({terminal.floor})
+          </span>
+        </div>
+        {terminal.isUrgent ? (
+          <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-red-600">
+            Urgent
+          </span>
+        ) : null}
+      </div>
+
+      <div className="mt-1.5 flex items-center justify-between gap-2">
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+          style={{ backgroundColor: vis.pillBg, color: vis.pillText }}
+        >
+          <span
+            className="h-1.5 w-1.5 rounded-full"
+            style={{ backgroundColor: vis.hex }}
+          />
+          {vis.label}
+        </span>
+        <span className="font-mono text-sm font-bold tabular-nums text-[#111827]">
+          {terminal.currentKw.toFixed(1)}
+          <span className="ml-0.5 text-[10.5px] font-normal text-[#6b7280]">
+            / {terminal.maxKw} kW
+          </span>
+        </span>
+      </div>
+
+      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+        <div
+          className="h-full rounded-full"
+          style={{ width: `${Math.max(isOccupied ? 4 : 0, powerPct)}%`, backgroundColor: vis.hex }}
+        />
+      </div>
+
+      {isOccupied ? (
+        <div className="mt-2 space-y-1 text-[11px] text-[#4b5563]">
+          <div className="flex items-center justify-between font-mono tabular-nums">
+            <span>
+              SOC {terminal.socPct ?? '—'}% → {terminal.targetSocPct ?? '—'}%
+            </span>
+            <span>Dep {terminal.departure ?? '—'}</span>
+          </div>
+          <div className="flex items-center justify-between font-mono text-[10.5px] text-[#6b7280] tabular-nums">
+            <span>
+              Delivered {terminal.deliveredKwh.toFixed(1)} / {terminal.needKwh.toFixed(1)} kWh
+            </span>
+          </div>
+          {/* Live session mini-grid: solar share, ETA & net cost */}
+          <div className="mt-1.5 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-50 px-2 py-1.5 text-[10px]">
+            <div>
+              <div className="text-[#6b7280]">Solar</div>
+              <div className="font-mono font-semibold text-[#111827]">
+                {terminal.solarSharePct}%
+              </div>
+            </div>
+            <div>
+              <div className="text-[#6b7280]">ETA</div>
+              <div className="font-mono font-semibold text-[#111827]">
+                {terminal.chargeState === 'completed'
+                  ? 'Done'
+                  : terminal.estMinutesLeft > 0
+                    ? `${terminal.estMinutesLeft}m`
+                    : 'Queued'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#6b7280]">Cost</div>
+              <div className="font-mono font-semibold text-[#111827]">
+                €{terminal.estSessionCostEur.toFixed(2)}
+              </div>
+            </div>
+          </div>
+          {terminal.explanation ? (
+            <p className="border-t border-slate-100 pt-1.5 text-[10.5px] leading-snug text-[#6b7280]">
+              {terminal.explanation}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className="mt-2 text-[11px] text-[#6b7280]">
+          Open terminal · 0.0 kW · Ready for plug-in
+        </p>
+      )}
+    </>
   );
 }
 
@@ -408,6 +404,54 @@ function CameraPresetMover({ viewMode }: { viewMode: FacilityViewMode }) {
     ) {
       goalRef.current = null;
     }
+  });
+
+  return null;
+}
+
+/**
+ * Projects the hovered bay's 3D anchor onto the clamped DOM overlay card
+ * every frame. The card itself lives outside the Canvas (a sibling of the
+ * 460px viewport), so it can never be clipped by the WebGL container and
+ * never steals pointer events from the parked-EV hit-volumes.
+ */
+function CarTooltipProjector({
+  target,
+  overlayRef,
+}: {
+  target: [number, number, number] | null;
+  overlayRef: { current: HTMLDivElement | null };
+}) {
+  const camera = useThree((s) => s.camera);
+  const size = useThree((s) => s.size);
+  const vecRef = useRef(new THREE.Vector3());
+
+  useFrame(() => {
+    const el = overlayRef.current;
+    if (!el) return;
+    if (!target) {
+      el.style.opacity = '0';
+      return;
+    }
+    const [tx, ty, tz] = target;
+    const vec = vecRef.current.set(tx, ty, tz).project(camera);
+    // Behind the camera: hide the overlay until the anchor re-enters view.
+    if (vec.z > 1) {
+      el.style.opacity = '0';
+      return;
+    }
+    const px = (vec.x * 0.5 + 0.5) * size.width;
+    const py = (-vec.y * 0.5 + 0.5) * size.height;
+    const tipW = el.offsetWidth || 248;
+    const tipH = el.offsetHeight || 170;
+    // Clamp horizontally inside the viewport with a 12px safety margin.
+    const cx = Math.max(12, Math.min(size.width - tipW - 12, px - tipW / 2));
+    // Prefer above the car, flip below when clipped, then clamp vertically.
+    let cy = py - tipH - 14;
+    if (cy < 12) cy = py + 18;
+    cy = Math.max(12, Math.min(size.height - tipH - 12, cy));
+    el.style.transform = `translate3d(${Math.round(cx)}px, ${Math.round(cy)}px, 0)`;
+    el.style.opacity = '1';
   });
 
   return null;
@@ -533,9 +577,10 @@ function DeckGuardrail({
               <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.35} />
             </mesh>
 
-            {/* Translucent safety-glass balustrade panels (P2) */}
+            {/* Translucent safety-glass balustrade panels (P2) — never
+                intercept raycasts over the parked-EV hit-volumes */}
             {glass ? (
-              <mesh position={glassPos}>
+              <mesh position={glassPos} raycast={() => null}>
                 <boxGeometry args={glassSize} />
                 <meshStandardMaterial
                   color="#cbd5e1"
@@ -577,16 +622,19 @@ function SingleBuildingScene({
   viewMode,
   selectedTerminalId,
   onSelectTerminal,
-}: FacilityBuilding3DProps & { viewMode: FacilityViewMode }) {
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-
-  useEffect(() => {
-    document.body.style.cursor = hoveredId ? 'pointer' : 'auto';
-    return () => {
-      document.body.style.cursor = 'auto';
-    };
-  }, [hoveredId]);
-
+  hoveredId,
+  onHoverEnter,
+  onHoverLeave,
+  onClearHover,
+  tooltipRef,
+}: FacilityBuilding3DProps & {
+  viewMode: FacilityViewMode;
+  hoveredId: string | null;
+  onHoverEnter: (id: string) => void;
+  onHoverLeave: (id: string) => void;
+  onClearHover: () => void;
+  tooltipRef: { current: HTMLDivElement | null };
+}) {
   const wallTex = useMemo(
     () => getCurtainWallTexture(curtainStyle(site.id), online),
     [site.id, online],
@@ -674,6 +722,15 @@ function SingleBuildingScene({
   const showP2 = viewMode !== 'p1';
   const showUpperSolid = viewMode === 'full';
   const showUpperGhost = viewMode === 'cutaway';
+
+  // The hovered bay (only when its floor is actually visible) anchors the
+  // clamped DOM overlay card via the projector below.
+  const hoveredBay =
+    placedBays.find(
+      (b) =>
+        b.terminal.terminalId === hoveredId &&
+        (b.terminal.floor === 'P1' ? showP1 : showP2),
+    ) ?? null;
 
   const solarGlow = online ? Math.min(0.28, Math.max(0.05, solarKw / 180)) : 0;
 
@@ -813,10 +870,17 @@ function SingleBuildingScene({
             bay={bay}
             hovered={hoveredId === bay.terminal.terminalId}
             selected={selectedTerminalId === bay.terminal.terminalId}
-            onHover={setHoveredId}
+            onHoverEnter={onHoverEnter}
+            onHoverLeave={onHoverLeave}
             onSelect={(id) => onSelectTerminal?.(id)}
           />
         ))}
+
+      {/* Projects the hovered bay onto the clamped DOM overlay card */}
+      <CarTooltipProjector
+        target={hoveredBay ? [hoveredBay.x, hoveredBay.y + 1.05, hoveredBay.z] : null}
+        overlayRef={tooltipRef}
+      />
 
       {/* Upper Building Mass + Rooftop Solar Deck */}
       {showUpperSolid ? (
@@ -942,9 +1006,10 @@ function SingleBuildingScene({
         </group>
       ) : null}
 
-      {/* Ghost architectural outline in Cutaway mode */}
+      {/* Ghost architectural outline in Cutaway mode — never intercepts
+          raycasts over the parked EVs below it */}
       {showUpperGhost ? (
-        <mesh position={[0, PODIUM_H + 0.24 + upperH / 2, 0]}>
+        <mesh position={[0, PODIUM_H + 0.24 + upperH / 2, 0]} raycast={() => null}>
           <boxGeometry args={[podiumW - 0.4, upperH, podiumD - 0.5]} />
           <meshStandardMaterial
             color="#94a3b8"
@@ -965,6 +1030,7 @@ function SingleBuildingScene({
         minDistance={5}
         maxDistance={46}
         maxPolarAngle={Math.PI * 0.485}
+        onStart={onClearHover}
       />
     </>
   );
@@ -972,6 +1038,67 @@ function SingleBuildingScene({
 
 export function FacilityBuilding3D(props: FacilityBuilding3DProps) {
   const [viewMode, setViewMode] = useState<FacilityViewMode>('cutaway');
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const tooltipWrapRef = useRef<HTMLDivElement | null>(null);
+
+  /** Instant hover enter: cancel any pending leave and show the tooltip. */
+  const handleHoverEnter = useCallback((id: string) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredId(id);
+  }, []);
+
+  /** Debounced hover leave: gliding across adjacent cars never flickers. */
+  const handleHoverLeave = useCallback((id: string) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+    }
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoveredId((prev) => (prev === id ? null : prev));
+    }, 60);
+  }, []);
+
+  /** Immediate hover reset: view-mode change, orbit start or pointer exit. */
+  const clearHover = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredId(null);
+  }, []);
+
+  // Switching the view mode re-frames the camera: drop the stale hover.
+  useEffect(() => {
+    clearHover();
+  }, [viewMode, clearHover]);
+
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const hoveredTerminal = useMemo(
+    () =>
+      hoveredId
+        ? props.terminals.find((t) => t.terminalId === hoveredId) ?? null
+        : null,
+    [hoveredId, props.terminals],
+  );
+
+  useEffect(() => {
+    document.body.style.cursor = hoveredId ? 'pointer' : 'auto';
+    return () => {
+      document.body.style.cursor = 'auto';
+    };
+  }, [hoveredId]);
 
   const counts = useMemo(() => {
     let charging = 0;
@@ -1050,15 +1177,38 @@ export function FacilityBuilding3D(props: FacilityBuilding3DProps) {
           </div>
         }
       >
-        <div className="relative h-[460px] w-full">
+        <div
+          className="relative h-[460px] w-full overflow-hidden"
+          onPointerLeave={clearHover}
+        >
           <Canvas
             shadows
             camera={{ position: [14, 12.5, 16], fov: 42 }}
             dpr={[1.5, 2.5]}
             gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
           >
-            <SingleBuildingScene {...props} viewMode={viewMode} />
+            <SingleBuildingScene
+              {...props}
+              viewMode={viewMode}
+              hoveredId={hoveredId}
+              onHoverEnter={handleHoverEnter}
+              onHoverLeave={handleHoverLeave}
+              onClearHover={clearHover}
+              tooltipRef={tooltipWrapRef}
+            />
           </Canvas>
+
+          {/* Clamped DOM hover card: a canvas sibling, so it never gets
+              clipped by the WebGL container and never steals pointer events. */}
+          {hoveredTerminal ? (
+            <div
+              ref={tooltipWrapRef}
+              className="pointer-events-none absolute left-0 top-0 z-20 w-60 select-none rounded-2xl border border-black/[0.08] bg-white/95 p-3 text-[#111827] shadow-xl backdrop-blur-md transition-opacity duration-75"
+              style={{ opacity: 0, willChange: 'transform, opacity' }}
+            >
+              <HoverTooltipContent terminal={hoveredTerminal} />
+            </div>
+          ) : null}
         </div>
       </Local3DBoundary>
     </div>
